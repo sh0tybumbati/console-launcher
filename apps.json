@@ -121,14 +121,24 @@
  },
  {
   "name": "Stremio",
-  "cmd": [
-   "stremio-enhanced"
-  ],
-  "fullscreen": "stremio-enhanced",
+  "fullscreen": "[Ss]tremio",
   "c1": "#7b5bf5",
   "c2": "#1d1250",
   "tag": "Movies, series & addons",
-  "style": "serif"
+  "style": "serif",
+  "cmds": [
+   [
+    "stremio-enhanced"
+   ],
+   [
+    "stremio"
+   ],
+   [
+    "flatpak",
+    "run",
+    "com.stremio.Stremio"
+   ]
+  ]
  },
  {
   "name": "Steam",

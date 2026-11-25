@@ -7,6 +7,11 @@ const apps = JSON.parse(fs.readFileSync(path.join(__dirname, 'apps.json'), 'utf8
 let win, view = null, current = null, svc = null;
 const SETTINGS = path.join(os.homedir(), '.config', 'console-launcher', 'settings.json');
 const readSettings = () => { try { return JSON.parse(fs.readFileSync(SETTINGS, 'utf8')); } catch { return {}; } };
+// First launch option that is actually installed (apps.json may give several as "cmds").
+function installed(cmd) {
+  if (cmd[0] === 'flatpak') return require('child_process').spawnSync('flatpak', ['info', cmd[2]], { stdio: 'ignore' }).status === 0;
+  return (process.env.PATH || '').split(path.delimiter).some(d => { try { fs.accessSync(path.join(d, cmd[0]), fs.constants.X_OK); return true; } catch { return false; } });
+}
 const run = (cmd, args) => new Promise(res => execFile(cmd, args, { timeout: 3000 }, (e, out) => res(e ? '' : String(out))));
 const SOCK = path.join(process.env.XDG_RUNTIME_DIR || '/tmp', 'console-launcher.sock');
 
@@ -102,7 +107,7 @@ ipcMain.handle('audio:get', async () => {
 ipcMain.handle('audio:vol', (_e, v) => run('wpctl', ['set-volume', '@DEFAULT_AUDIO_SINK@', String(Math.max(0, Math.min(1.5, v)))]));
 ipcMain.handle('audio:mute', () => run('wpctl', ['set-mute', '@DEFAULT_AUDIO_SINK@', 'toggle']));
 ipcMain.handle('audio:sink', (_e, id) => run('wpctl', ['set-default', String(id | 0)]));
-ipcMain.handle('apps', () => apps.map(({ cmd, ua, stop, url, partition, ...pub }) => pub));
+ipcMain.handle('apps', () => apps.map(({ cmd, cmds, ua, stop, url, partition, ...pub }) => pub));
 ipcMain.handle('status', () => new Promise(res => execFile('nmcli', ['-t', '-f', 'TYPE,STATE,CONNECTION', 'dev'], { timeout: 3000 }, (err, out) => {
   if (err) return res('');
   const l = String(out).split('\n').map(x => x.split(':')).find(p => p[1] === 'connected' && (p[0] === 'wifi' || p[0] === 'ethernet'));
@@ -112,7 +117,9 @@ ipcMain.handle('launch', (_e, i) => {
   const a = apps[i];
   if (a.quit) return app.quit();
   if (a.url && a.embed !== false) return openEmbedded(a);
-  const cmd = (a.cmd || ['chromium', `--app=${a.url}`, '--start-fullscreen',
+  const pick = a.cmds ? a.cmds.find(installed) : null;
+  if (a.cmds && !pick) return win.webContents.send('error', `${a.name} is not installed`);
+  const cmd = (pick || a.cmd || ['chromium', `--app=${a.url}`, '--start-fullscreen',
       `--user-data-dir=%HOME%/.config/console-launcher/${a.partition}`,
       '--password-store=basic', '--no-first-run', '--disable-session-crashed-bubble'])
     .map(s => s.replace('%HOME%', os.homedir()).replace('%APP%', __dirname));
