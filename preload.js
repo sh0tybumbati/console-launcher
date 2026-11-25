@@ -9,5 +9,6 @@ contextBridge.exposeInMainWorld('api', {
   setSink: id => ipcRenderer.invoke('audio:sink', id),
   status: () => ipcRenderer.invoke('status'),
   launch: i => ipcRenderer.invoke('launch', i),
+  onBusy: f => ipcRenderer.on('busy', (_e, t, on) => f(t, on)),
   onError: f => ipcRenderer.on('error', (_e, m) => f(m)),
 });

@@ -138,6 +138,15 @@
     "run",
     "com.stremio.Stremio"
    ]
+  ],
+  "install": [
+   "flatpak",
+   "install",
+   "--user",
+   "-y",
+   "--noninteractive",
+   "flathub",
+   "com.stremio.Stremio"
   ]
  },
  {
@@ -158,15 +167,32 @@
  },
  {
   "name": "RetroArch",
-  "cmd": [
-   "retroarch",
-   "-f"
-  ],
   "nopad": true,
   "c1": "#6b5bd6",
   "c2": "#1a1440",
   "tag": "Retro game emulation",
-  "style": "mono"
+  "style": "mono",
+  "cmds": [
+   [
+    "retroarch",
+    "-f"
+   ],
+   [
+    "flatpak",
+    "run",
+    "org.libretro.RetroArch",
+    "-f"
+   ]
+  ],
+  "install": [
+   "flatpak",
+   "install",
+   "--user",
+   "-y",
+   "--noninteractive",
+   "flathub",
+   "org.libretro.RetroArch"
+  ]
  },
  {
   "name": "Power",

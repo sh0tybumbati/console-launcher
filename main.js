@@ -107,18 +107,39 @@ ipcMain.handle('audio:get', async () => {
 ipcMain.handle('audio:vol', (_e, v) => run('wpctl', ['set-volume', '@DEFAULT_AUDIO_SINK@', String(Math.max(0, Math.min(1.5, v)))]));
 ipcMain.handle('audio:mute', () => run('wpctl', ['set-mute', '@DEFAULT_AUDIO_SINK@', 'toggle']));
 ipcMain.handle('audio:sink', (_e, id) => run('wpctl', ['set-default', String(id | 0)]));
-ipcMain.handle('apps', () => apps.map(({ cmd, cmds, ua, stop, url, partition, ...pub }) => pub));
+ipcMain.handle('apps', () => apps.map(({ cmd, cmds, install, ua, stop, url, partition, ...pub }) => pub));
 ipcMain.handle('status', () => new Promise(res => execFile('nmcli', ['-t', '-f', 'TYPE,STATE,CONNECTION', 'dev'], { timeout: 3000 }, (err, out) => {
   if (err) return res('');
   const l = String(out).split('\n').map(x => x.split(':')).find(p => p[1] === 'connected' && (p[0] === 'wifi' || p[0] === 'ethernet'));
   res(l ? (l[0] === 'wifi' ? l[2] : 'Wired') : 'Offline');
 })));
-ipcMain.handle('launch', (_e, i) => {
+let installing = false;
+// Missing app with an "install" recipe (user-level flatpak, so no sudo): install it, then launch it.
+function installThenLaunch(i) {
+  const a = apps[i];
+  if (installing) return;
+  installing = true;
+  const busy = (text, on = true) => win.webContents.send('busy', text, on);
+  busy(`Installing ${a.name}`);
+  const p = spawn(a.install[0], a.install.slice(1), { stdio: 'ignore' });
+  p.on('error', () => { installing = false; busy('', false); win.webContents.send('error', `Could not install ${a.name}`); });
+  p.on('exit', code => {
+    installing = false;
+    if (code === 0 && a.cmds.find(installed)) { busy(`Opening ${a.name}`); setTimeout(() => busy('', false), 4500); launchApp(i); }
+    else { busy('', false); win.webContents.send('error', `Installing ${a.name} failed (exit ${code})`); }
+  });
+}
+
+ipcMain.handle('launch', (_e, i) => launchApp(i));
+function launchApp(i) {
   const a = apps[i];
   if (a.quit) return app.quit();
   if (a.url && a.embed !== false) return openEmbedded(a);
   const pick = a.cmds ? a.cmds.find(installed) : null;
-  if (a.cmds && !pick) return win.webContents.send('error', `${a.name} is not installed`);
+  if (a.cmds && !pick) {
+    if (a.install) return installThenLaunch(i);
+    return win.webContents.send('error', `${a.name} is not installed`);
+  }
   const cmd = (pick || a.cmd || ['chromium', `--app=${a.url}`, '--start-fullscreen',
       `--user-data-dir=%HOME%/.config/console-launcher/${a.partition}`,
       '--password-store=basic', '--no-first-run', '--disable-session-crashed-bubble'])
@@ -130,6 +151,6 @@ ipcMain.handle('launch', (_e, i) => {
   child.on('error', () => win.webContents.send('error', `Could not start ${a.name} (is "${cmd[0]}" installed?)`));
   child.on('exit', () => { if (!a.stop && current && current.pid === child.pid) current = null; if (win) { win.show(); win.focus(); } });
   child.unref();
-});
+}
 app.on('will-quit', () => { svc?.kill(); try { fs.unlinkSync(SOCK); } catch {} });
 app.on('window-all-closed', () => app.quit());
