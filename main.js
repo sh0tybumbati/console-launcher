@@ -90,6 +90,34 @@ app.whenReady().then(() => {
 });
 
 ipcMain.on('go-home', goHome);
+// CPU/GPU temperatures straight from sysfs (no extra tools needed); returns whatever exists.
+function readTemps() {
+  const out = {}, base = '/sys/class/hwmon';
+  const rd = f => { try { return fs.readFileSync(f, 'utf8').trim(); } catch { return null; } };
+  let dirs = []; try { dirs = fs.readdirSync(base); } catch {}
+  for (const d of dirs) {
+    const name = rd(`${base}/${d}/name`); if (!name) continue;
+    const temps = [];
+    for (let n = 1; n <= 12; n++) {
+      const v = rd(`${base}/${d}/temp${n}_input`); if (v === null) continue;
+      temps.push({ label: rd(`${base}/${d}/temp${n}_label`) || '', c: Number(v) / 1000 });
+    }
+    if (!temps.length) continue;
+    const pick = (re) => (temps.find(t => re.test(t.label)) || temps[0]).c;
+    if (['coretemp', 'k10temp', 'zenpower'].includes(name) && out.cpu == null) out.cpu = pick(/Package|Tctl|Tdie/);
+    else if (['amdgpu', 'radeon', 'nouveau'].includes(name) && out.gpu == null) out.gpu = pick(/edge|junction/i);
+  }
+  if (out.cpu == null) { const t = rd('/sys/class/thermal/thermal_zone0/temp'); if (t) out.cpu = Number(t) / 1000; }
+  return out;
+}
+ipcMain.handle('temps', async () => {
+  const t = readTemps();
+  if (t.gpu == null) {   // proprietary NVIDIA exposes no hwmon temp
+    const g = await run('nvidia-smi', ['--query-gpu=temperature.gpu', '--format=csv,noheader']);
+    if (g && !isNaN(parseInt(g))) t.gpu = parseInt(g);
+  }
+  return t;
+});
 ipcMain.handle('settings:get', () => readSettings());
 ipcMain.handle('settings:set', (_e, v) => {
   fs.mkdirSync(path.dirname(SETTINGS), { recursive: true });

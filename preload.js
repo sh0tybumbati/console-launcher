@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('api', {
   setVolume: v => ipcRenderer.invoke('audio:vol', v),
   toggleMute: () => ipcRenderer.invoke('audio:mute'),
   setSink: id => ipcRenderer.invoke('audio:sink', id),
+  temps: () => ipcRenderer.invoke('temps'),
   status: () => ipcRenderer.invoke('status'),
   launch: i => ipcRenderer.invoke('launch', i),
   onBusy: f => ipcRenderer.on('busy', (_e, t, on) => f(t, on)),

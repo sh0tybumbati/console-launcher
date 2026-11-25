@@ -17,6 +17,8 @@
   #net{font-size:16px;opacity:.7;display:flex;align-items:center;gap:8px}
   #net:before{content:"";width:8px;height:8px;border-radius:50%;background:#4ade80;box-shadow:0 0 10px #4ade80}
   #net.off:before{background:#f87171;box-shadow:0 0 10px #f87171}
+  #temps{font-size:16px;opacity:.7;display:flex;gap:18px}
+  #temps span.warm{color:#fbbf24}#temps span.hot{color:#f87171;opacity:1;font-weight:600}
   #date{font-size:15px;opacity:.6;text-transform:uppercase;letter-spacing:.12em;margin-right:-12px}
   #clock{font-weight:300;font-size:34px}
   /* info panel (left) */
@@ -118,7 +120,7 @@
   #stitle{margin:0 0 12px;font:700 15px Georgia,serif;letter-spacing:.35em;text-transform:uppercase;opacity:.5}
 </style>
 <div id="glow"></div><div id="vig"></div><div id="grain"></div>
-<div id="top"><div id="brand">Console</div><div id="right"><div id="net"></div><div id="date"></div><div id="clock"></div></div></div>
+<div id="top"><div id="brand">Console</div><div id="right"><div id="temps"></div><div id="net"></div><div id="date"></div><div id="clock"></div></div></div>
 <div id="info"><div class="kicker" id="kick"></div><h1 id="ititle"></h1><p id="itag"></p>
   <span class="btn"><b>A</b><span id="verb">Open</span></span></div>
 <div id="stage"></div><div id="ticks"></div>
@@ -214,6 +216,7 @@ function screenRoot(){return {title:'Settings',desc:'Customize your console.',ro
   {l:'Spinning vinyl',v:()=>onoff(S.spin),enter:()=>{S.spin=!S.spin;document.body.classList.toggle('nospin',!S.spin);save();},hint:'Animate the record behind the selected sleeve.'},
   {l:'Color glow',v:()=>onoff(S.glow),enter:()=>{S.glow=!S.glow;document.body.classList.toggle('noglow',!S.glow);save();},hint:'Ambient background tint.'},
   {l:'Clock',v:()=>pill(S.clock24?'24-hour':'12-hour'),enter:()=>{S.clock24=!S.clock24;save();tickClock();},hint:'Time format in the top bar.'},
+  {l:'Temperature unit',v:()=>pill(S.fahrenheit?'°F':'°C'),enter:()=>{S.fahrenheit=!S.fahrenheit;save();temps();},hint:'Unit for the CPU/GPU temperatures in the top bar.'},
   {l:'Cursor speed',v:()=>bar((S.mouseSpeed-300)/1700)+pill(S.mouseSpeed),
     adj:d=>{S.mouseSpeed=Math.max(300,Math.min(2000,S.mouseSpeed+d*100));save();tick();},hint:'Right-stick mouse speed for apps that need a pointer.'},
   {l:'Network',v:()=>pill(netName||'—'),info:true,hint:'Current connection.'},
@@ -278,4 +281,12 @@ function tickClock(){const d=new Date();clock.textContent=d.toLocaleTimeString([
 tickClock();setInterval(tickClock,1000);
 async function net(){const s=await api.status();netName=s||netName;const n=document.getElementById('net');n.textContent=s||'';n.classList.toggle('off',s==='Offline');}
 net();setInterval(net,30000);
+async function temps(){
+  let t={};try{t=await api.temps();}catch{}
+  const f=c=>S.fahrenheit?Math.round(c*9/5+32):Math.round(c),u=S.fahrenheit?'°F':'°C';
+  const cls=c=>c>=85?'hot':c>=70?'warm':'';
+  document.getElementById('temps').innerHTML=[['CPU',t.cpu],['GPU',t.gpu]].filter(x=>x[1]!=null)
+    .map(([n,c])=>`<span class="${cls(c)}">${n} ${f(c)}${u}</span>`).join('');
+}
+temps();setInterval(temps,5000);
 </script>
