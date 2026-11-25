@@ -118,6 +118,25 @@
   body.nospin .sel .vinyl{animation:none}
   body.noglow #glow{opacity:0}
   #stitle{margin:0 0 12px;font:700 15px Georgia,serif;letter-spacing:.35em;text-transform:uppercase;opacity:.5}
+
+  /* horizontal shelf */
+  body.horiz{--S:40vh}
+  body.horiz #stage{perspective-origin:50% 44%}
+  body.horiz .sleeve{left:50%;top:43%}
+  body.horiz .band{top:0;bottom:0;width:46px;height:auto;writing-mode:vertical-rl;text-orientation:mixed}
+  body.horiz .band.t{left:0;right:auto}
+  body.horiz .band.b{right:0;left:auto;transform:rotate(180deg)}
+  body.horiz .vinyl{top:3%;left:3%}
+  body.horiz .sel .vinyl{transform:translateY(-46%);animation:spinv 6s linear .6s infinite}
+  @keyframes spinv{from{transform:translateY(-46%) rotate(0)}to{transform:translateY(-46%) rotate(360deg)}}
+  body.horiz #info{left:0;right:0;top:auto;bottom:15vh;transform:none;width:auto;text-align:center}
+  body.horiz #info h1{font-size:clamp(32px,5.4vh,62px)}
+  body.horiz #info p{margin:8px 0 16px}
+  body.horiz #info .kicker{margin-bottom:10px}
+  body.horiz #ticks{right:auto;left:50%;top:auto;bottom:74px;transform:translateX(-50%);flex-direction:row}
+  body.horiz #ticks i{width:14px;height:3px}
+  body.horiz #ticks i.on{width:34px;height:3px}
+  body.horiz #hint{display:none}
 </style>
 <div id="glow"></div><div id="vig"></div><div id="grain"></div>
 <div id="top"><div id="brand">Console</div><div id="right"><div id="temps"></div><div id="net"></div><div id="date"></div><div id="clock"></div></div></div>
@@ -133,7 +152,7 @@
 <div id="power"><div class="box"><h2>Power</h2><div id="popts"></div></div></div>
 <script>
 let all=[],apps=[],sel=0,busy=false,powerOpen=false,psel=0,S={},settingsOpen=false;
-const DEF={hidden:[],order:[],sounds:true,spin:true,glow:true,clock24:false,mouseSpeed:900};
+const DEF={hidden:[],order:[],horizontal:false,loop:false,sounds:true,spin:true,glow:true,clock24:false,mouseSpeed:900};
 const stage=document.getElementById('stage'),ticks=document.getElementById('ticks');let els=[];
 const GAP=50;
 // ---- tiny UI sounds (WebAudio, no files) ----
@@ -146,10 +165,12 @@ function render(first){
   const glow=document.getElementById('glow');glow.style.backgroundColor=A.c1||'#444';
   const info=document.getElementById('info');
   if(!first){info.classList.add('swap');setTimeout(()=>{fillInfo(A);info.classList.remove('swap')},180);}else fillInfo(A);
+  const n=apps.length,hz=!!S.horizontal,half=(els[0]?els[0].offsetWidth:window.innerHeight*.44)/2;
   els.forEach((el,i)=>{
-    const d=i-sel,a=Math.abs(d);let y=0,rx=0,s=1,o=1;
-    if(d!==0){y=Math.sign(d)*(window.innerHeight*.222+GAP*.9+(a-1)*GAP);rx=-Math.sign(d)*24;s=Math.max(.7,1-a*.05);o=a>2?0:1;}
-    el.style.transform=`translateY(${y}px) rotateX(${rx}deg) scale(${s})`;
+    let d=i-sel;if(S.loop){if(d>n/2)d-=n;else if(d<-n/2)d+=n;}
+    const a=Math.abs(d);let p=0,rot=0,s=1,o=1;
+    if(d!==0){p=Math.sign(d)*(half+GAP*.9+(a-1)*GAP);rot=-Math.sign(d)*24;s=Math.max(.7,1-a*.05);o=a>2?0:1;}
+    el.style.transform=hz?`translateX(${p}px) rotateY(${-rot}deg) scale(${s})`:`translateY(${p}px) rotateX(${rot}deg) scale(${s})`;
     el.style.opacity=o;el.style.zIndex=100-a;el.style.filter=d===0?'none':`brightness(${Math.max(.4,.78-a*.13)})`;
     el.style.pointerEvents=a>3?'none':'auto';
     el.classList.toggle('sel',d===0);el.classList.toggle('above',d<0);el.classList.toggle('below',d>0);
@@ -159,7 +180,9 @@ function render(first){
 }
 function fillInfo(A){kick.textContent=`Side ${String.fromCharCode(65+Math.floor(sel/9))} · ${String(sel+1).padStart(2,'0')} / ${String(apps.length).padStart(2,'0')}`;
   ititle.textContent=A.name;itag.textContent=A.tag||'';verb.textContent=(A.power||A.settings)?'Open menu':'Open';}
-function go(d){const n=Math.max(0,Math.min(apps.length-1,sel+d));if(n!==sel){sel=n;tick();render();}}
+function go(d){const c=apps.length;let n;
+  if(S.loop&&Math.abs(d)<c)n=(sel+d+c)%c;else n=Math.max(0,Math.min(c-1,sel+d));
+  if(n!==sel){sel=n;tick();render();}}
 const launchEl=document.getElementById('launch');let busyTimer=0;
 function launch(){
   if(busy)return;const A=apps[sel];
@@ -189,7 +212,7 @@ function build(keepName){
     stage.appendChild(s);els.push(s);ticks.appendChild(document.createElement('i'));
   });
   const i=apps.findIndex(a=>a.name===keepName);sel=i>=0?i:Math.min(sel,apps.length-1);
-  document.body.classList.toggle('nospin',!S.spin);document.body.classList.toggle('noglow',!S.glow);
+  document.body.classList.toggle('nospin',!S.spin);document.body.classList.toggle('noglow',!S.glow);document.body.classList.toggle('horiz',!!S.horizontal);
   render(true);
 }
 const save=()=>api.saveSettings(S);
@@ -207,6 +230,8 @@ const pill=t=>`<span class=pill>${t}</span>`;
 const onoff=v=>pill(v?'On':'Off');
 function screenRoot(){return {title:'Settings',desc:'Customize your console.',rows:[
   {l:'Apps',v:()=>pill(managed().length-S.hidden.length+' shown'),enter:()=>push('apps'),hint:'Show, hide and reorder the apps on your shelf.'},
+  {l:'Shelf direction',v:()=>pill(S.horizontal?'Horizontal':'Vertical'),adj:()=>flipDir(),enter:()=>flipDir(),hint:'Scroll through your apps up and down, or side to side.'},
+  {l:'Loop around',v:()=>onoff(S.loop),adj:()=>flipLoop(),enter:()=>flipLoop(),hint:'Wrap from the last app back to the first, and the reverse.'},
   {l:'Volume',v:()=>bar(audio.muted?0:Math.min(1,audio.vol))+(audio.muted?pill('Muted'):pill(Math.round(audio.vol*100)+'%')),
     adj:d=>{audio.vol=Math.max(0,Math.min(1,Math.round((audio.vol+d*.05)*100)/100));api.setVolume(audio.vol);tick();},
     enter:()=>{api.toggleMute();audio.muted=!audio.muted;},hint:'◀ ▶ to change, A to mute.'},
@@ -229,6 +254,8 @@ function screenApps(){const m=managed();return {title:'Apps',desc:'',x:true,rows
   hint:'A shows or hides it. X picks it up — then ▲▼ to reorder.'}))};}
 function cur(){const t=stack[stack.length-1];return t==='apps'?screenApps():screenRoot();}
 function push(n){stack.push(n);srow=0;grab=false;drawSettings();ok();}
+function flipDir(){S.horizontal=!S.horizontal;document.body.classList.toggle('horiz',S.horizontal);save();tick();setTimeout(render,30);}
+function flipLoop(){S.loop=!S.loop;save();tick();render();}
 function cycleSink(d){const s=audio.sinks;if(s.length<2)return;let i=s.findIndex(x=>x.def);i=(i+d+s.length)%s.length;
   s.forEach((x,k)=>x.def=k===i);api.setSink(s[i].id);tick();}
 function drawSettings(){
