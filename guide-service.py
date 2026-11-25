@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Gamepad service for the console launcher (pure stdlib, no sudo/extra packages).
+ 1. Guide button (or Select+Start) -> tells the launcher to come back.
+ 2. Turns the pad into a virtual keyboard + mouse so every app is controllable:
+      d-pad / left stick = arrows     A = Enter     B = Esc     X = Space   Y = F
+      right stick = mouse             RB / R3 = left click      LB = right click
+    The launcher sends 'mode off' (e.g. for Steam, which has its own controller
+    handling) and 'mode on' on stdin."""
+import fcntl, glob, os, selectors, socket, struct, sys, time
+
+EV_SYN, EV_KEY, EV_REL, EV_ABS = 0, 1, 2, 3
+BTN_A, BTN_B, BTN_X, BTN_Y, BTN_LB, BTN_RB = 304, 305, 307, 308, 310, 311
+BTN_SELECT, BTN_START, BTN_MODE, BTN_R3 = 314, 315, 316, 318
+ABS_X, ABS_Y, ABS_Z, ABS_RZ, ABS_HAT0X, ABS_HAT0Y = 0, 1, 2, 5, 16, 17
+KEY_ESC, KEY_ENTER, KEY_SPACE, KEY_F = 1, 28, 57, 33
+KEY_UP, KEY_LEFT, KEY_RIGHT, KEY_DOWN = 103, 105, 106, 108
+REL_X, REL_Y = 0, 1
+BTN_LEFT, BTN_RIGHT = 272, 273
+
+BUTTON_KEYS = {BTN_A: KEY_ENTER, BTN_B: KEY_ESC, BTN_X: KEY_SPACE, BTN_Y: KEY_F,
+               BTN_RB: BTN_LEFT, BTN_R3: BTN_LEFT, BTN_LB: BTN_RIGHT}
+FMT = 'llHHi'; SIZE = struct.calcsize(FMT)
+SOCK = os.path.join(os.environ.get('XDG_RUNTIME_DIR', '/tmp'), 'console-launcher.sock')
+VNAMES = (b'ConsoleLauncher Keyboard', b'ConsoleLauncher Mouse')
+MOUSE_SPEED = 900.0      # pixels/second at full deflection
+
+# ---------- virtual devices via uinput ----------
+class VDev:
+    def __init__(self, name, keys, rels):
+        self.fd = os.open('/dev/uinput', os.O_WRONLY)
+        fcntl.ioctl(self.fd, 0x40045564, EV_KEY)
+        for k in keys: fcntl.ioctl(self.fd, 0x40045565, k)
+        if rels:
+            fcntl.ioctl(self.fd, 0x40045564, EV_REL)
+            for r in rels: fcntl.ioctl(self.fd, 0x40045566, r)
+        os.write(self.fd, struct.pack('80sHHHHi', name.ljust(80, b'\0'), 3, 0x1209, 0xC0DE, 1, 0) + b'\0' * (4 * 64 * 4))
+        fcntl.ioctl(self.fd, 0x5501)
+    def emit(self, t, c, v): os.write(self.fd, struct.pack(FMT, 0, 0, t, c, v))
+    def sync(self): self.emit(EV_SYN, 0, 0)
+
+try:
+    kbd = VDev(VNAMES[0], [KEY_ESC, KEY_ENTER, KEY_SPACE, KEY_F, KEY_UP, KEY_LEFT, KEY_RIGHT, KEY_DOWN], [])
+    mouse = VDev(VNAMES[1], [BTN_LEFT, BTN_RIGHT], [REL_X, REL_Y])
+except OSError as e:
+    print('uinput unavailable, mapper disabled:', e, file=sys.stderr, flush=True)
+    kbd = mouse = None
+
+mapping_on = True
+held_keys = set()
+def press(dev, code, down):
+    if not dev or (down and not mapping_on): return
+    if down == (code in held_keys): return
+    (held_keys.add if down else held_keys.discard)(code)
+    dev.emit(EV_KEY, code, 1 if down else 0); dev.sync()
+
+def release_all():
+    for c in list(held_keys): press(mouse if c in (BTN_LEFT, BTN_RIGHT) else kbd, c, False)
+
+# ---------- gamepad discovery ----------
+def key_bits(event):
+    try: words = open(f'/sys/class/input/{event}/device/capabilities/key').read().split()
+    except OSError: return 0
+    bits = 0
+    for i, w in enumerate(reversed(words)): bits |= int(w, 16) << (64 * i)
+    return bits
+
+def is_gamepad(event):
+    try: name = open(f'/sys/class/input/{event}/device/name', 'rb').read().strip()
+    except OSError: return False
+    if name in VNAMES: return False
+    b = key_bits(event)
+    return bool(b >> 304 & 1 and (b >> BTN_MODE & 1 or b >> BTN_START & 1))
+
+def absinfo(fd, code):
+    buf = bytearray(24)
+    fcntl.ioctl(fd, 0x80184540 + code, buf)
+    _, mn, mx, _, _, _ = struct.unpack('6i', buf)
+    return mn, mx
+
+def notify():
+    try:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(1); s.connect(SOCK); s.sendall(b'home\n'); s.close()
+    except OSError: pass
+
+sel = selectors.DefaultSelector()
+devs = {}        # path -> dict(file, held, ranges)
+rstick = {ABS_Z: 0.0, ABS_RZ: 0.0}   # normalized right stick (latest from any pad)
+last_home = 0.0
+acc = [0.0, 0.0]
+
+def rescan():
+    for path in glob.glob('/dev/input/event*'):
+        if path in devs or not is_gamepad(os.path.basename(path)): continue
+        try:
+            f = open(path, 'rb', buffering=0); os.set_blocking(f.fileno(), False)
+            rng = {a: absinfo(f.fileno(), a) for a in (ABS_X, ABS_Y, ABS_Z, ABS_RZ)}
+        except OSError: continue
+        devs[path] = {'f': f, 'held': set(), 'rng': rng, 'dir': {}}
+        sel.register(f, selectors.EVENT_READ, path)
+
+def drop(path):
+    d = devs.pop(path, None)
+    if not d: return
+    try: sel.unregister(d['f']); d['f'].close()
+    except Exception: pass
+    release_all(); rstick[ABS_Z] = rstick[ABS_RZ] = 0.0
+
+def norm(d, code, v):
+    mn, mx = d['rng'][code]; mid = (mn + mx) / 2; half = max((mx - mn) / 2, 1)
+    return max(-1.0, min(1.0, (v - mid) / half))
+
+def set_dir(d, axis, neg_key, pos_key, value, on_thr=0.55, off_thr=0.35):
+    cur = d['dir'].get(axis, 0)
+    new = cur
+    if cur == 0: new = -1 if value <= -on_thr else (1 if value >= on_thr else 0)
+    elif abs(value) < off_thr or (value > 0) != (cur > 0): new = 0 if abs(value) < off_thr else (1 if value > 0 else -1)
+    if new != cur:
+        if cur: press(kbd, neg_key if cur < 0 else pos_key, False)
+        if new: press(kbd, neg_key if new < 0 else pos_key, True)
+        d['dir'][axis] = new
+
+def handle(d, t, code, value):
+    global last_home
+    if t == EV_KEY:
+        if value: d['held'].add(code)
+        else: d['held'].discard(code)
+        if value == 1 and (code == BTN_MODE or (code in (BTN_SELECT, BTN_START) and {BTN_SELECT, BTN_START} <= d['held'])):
+            if time.time() - last_home > 0.8: last_home = time.time(); notify()
+        if code in BUTTON_KEYS:
+            dev = mouse if BUTTON_KEYS[code] in (BTN_LEFT, BTN_RIGHT) else kbd
+            press(dev, BUTTON_KEYS[code], bool(value))
+    elif t == EV_ABS:
+        if code == ABS_HAT0X: set_dir(d, 'hx', KEY_LEFT, KEY_RIGHT, float(value), 0.5, 0.5)
+        elif code == ABS_HAT0Y: set_dir(d, 'hy', KEY_UP, KEY_DOWN, float(value), 0.5, 0.5)
+        elif code == ABS_X: set_dir(d, 'lx', KEY_LEFT, KEY_RIGHT, norm(d, code, value))
+        elif code == ABS_Y: set_dir(d, 'ly', KEY_UP, KEY_DOWN, norm(d, code, value))
+        elif code in (ABS_Z, ABS_RZ): rstick[code] = norm(d, code, value)
+
+def mouse_tick(dt):
+    if not (mouse and mapping_on): return
+    for i, ax in enumerate((ABS_Z, ABS_RZ)):
+        v = rstick[ax]
+        if abs(v) < 0.15: v = 0.0
+        else: v = (abs(v) - 0.15) / 0.85 * (1 if v > 0 else -1); v *= abs(v)
+        acc[i] += v * MOUSE_SPEED * dt
+        step = int(acc[i]); acc[i] -= step
+        if step: mouse.emit(EV_REL, REL_X if i == 0 else REL_Y, step)
+    mouse.sync()
+
+# launcher -> service control channel on stdin
+global_ok = True
+try:
+    os.set_blocking(0, False); sel.register(0, selectors.EVENT_READ, 'stdin')
+except (OSError, ValueError):
+    pass   # stdin isn't a pipe (run by hand): no launcher control channel
+inbuf = b''; next_scan = 0.0; lt = time.time()
+while True:
+    if time.time() >= next_scan: rescan(); next_scan = time.time() + 3
+    moving = mapping_on and any(abs(v) >= 0.15 for v in rstick.values())
+    for key, _ in sel.select(timeout=0.01 if moving else 1):
+        if key.data == 'stdin':
+            try: chunk = os.read(0, 256)
+            except BlockingIOError: continue
+            if not chunk: release_all(); sys.exit(0)      # launcher exited
+            inbuf += chunk
+            while b'\n' in inbuf:
+                line, inbuf = inbuf.split(b'\n', 1)
+                if line.strip() == b'mode off': mapping_on = False; release_all()
+                elif line.strip() == b'mode on': mapping_on = True
+                elif line.startswith(b'speed '):
+                    try: MOUSE_SPEED = max(200.0, min(3000.0, float(line.split()[1])))
+                    except ValueError: pass
+            continue
+        path = key.data; d = devs.get(path)
+        if not d: continue
+        try: data = d['f'].read(SIZE * 64)
+        except BlockingIOError: continue
+        except OSError: drop(path); continue
+        if not data: drop(path); continue
+        for off in range(0, len(data) - SIZE + 1, SIZE):
+            _, _, t, code, value = struct.unpack_from(FMT, data, off)
+            handle(d, t, code, value)
+    now = time.time()
+    if moving: mouse_tick(now - lt)
+    lt = now

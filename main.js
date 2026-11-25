@@ -1,0 +1,128 @@
+const { app, BrowserWindow, WebContentsView, ipcMain } = require('electron');
+const net = require('net');
+const { spawn, execFile } = require('child_process');
+const fs = require('fs'), path = require('path'), os = require('os');
+
+const apps = JSON.parse(fs.readFileSync(path.join(__dirname, 'apps.json'), 'utf8'));
+let win, view = null, current = null, svc = null;
+const SETTINGS = path.join(os.homedir(), '.config', 'console-launcher', 'settings.json');
+const readSettings = () => { try { return JSON.parse(fs.readFileSync(SETTINGS, 'utf8')); } catch { return {}; } };
+const run = (cmd, args) => new Promise(res => execFile(cmd, args, { timeout: 3000 }, (e, out) => res(e ? '' : String(out))));
+const SOCK = path.join(process.env.XDG_RUNTIME_DIR || '/tmp', 'console-launcher.sock');
+
+function fit() { if (view && win) { const [w, h] = win.getContentSize(); view.setBounds({ x: 0, y: 0, width: w, height: h }); } }
+
+function goHome() {
+  if (!view) return;
+  win.contentView.removeChildView(view);
+  view.webContents.close();
+  view = null;
+  win.webContents.focus();
+}
+
+// Guide button from guide-service.py: leave whatever is running, show the launcher.
+function padMode(on) { try { svc?.stdin.write(on ? 'mode on\n' : 'mode off\n'); } catch {} }
+
+function guidePressed() {
+  padMode(true);
+  if (view) return goHome();
+  if (current) {
+    const c = current; current = null;
+    if (c.app.stop) spawn(c.app.stop[0], c.app.stop.slice(1), { stdio: 'ignore', detached: true }).unref();
+    else if (c.pid) { try { process.kill(-c.pid, 'SIGTERM'); } catch {} }
+  }
+  win.show(); win.focus();
+}
+
+function startGuideService() {
+  try { fs.unlinkSync(SOCK); } catch {}
+  net.createServer(c => c.on('data', d => { if (String(d).includes('home')) guidePressed(); })).listen(SOCK);
+  svc = spawn('python3', ['-I', path.join(__dirname, 'guide-service.py')], { stdio: ['pipe', 'inherit', 'inherit'] });
+  svc.stdin.on('error', () => {});
+  const sp = readSettings().mouseSpeed; if (sp) svc.stdin.write(`speed ${sp | 0}\n`);
+  svc.on('error', e => console.error('guide service failed:', e.message));
+}
+
+// External X11/XWayland apps with no fullscreen flag: wait for the window, then ask the WM to fullscreen it.
+function fullscreenWhenReady(wmClass, tries = 60) {
+  const find = spawn('xdotool', ['search', '--class', wmClass]);
+  let out = '';
+  find.stdout.on('data', d => out += d);
+  find.on('error', () => {});
+  find.on('close', () => {
+    const id = out.trim().split('\n').filter(Boolean).pop();
+    if (id) setTimeout(() => spawn('xdotool', ['windowstate', '--add', 'FULLSCREEN', id], { stdio: 'ignore' }), 800);
+    else if (tries > 0) setTimeout(() => fullscreenWhenReady(wmClass, tries - 1), 500);
+  });
+}
+
+function openEmbedded(a) {
+  if (view) return;
+  view = new WebContentsView({ webPreferences: {
+    partition: 'persist:' + a.partition,
+    preload: path.join(__dirname, 'view-preload.js'),
+    sandbox: true } });
+  if (a.ua) view.webContents.setUserAgent(a.ua);
+  win.contentView.addChildView(view);
+  fit();
+  const wc = view.webContents;
+  wc.on('before-input-event', (e, i) => { if (i.type === 'keyDown' && i.key === 'F1') { e.preventDefault(); goHome(); } });
+  wc.setWindowOpenHandler(({ url }) => { wc.loadURL(url); return { action: 'deny' }; });
+  wc.on('did-fail-load', (_e, code, desc, url, isMain) => {
+    if (isMain && code !== -3) win.webContents.send('error', `${a.name} failed to load: ${desc}`);
+  });
+  wc.loadURL(a.url);
+  wc.focus();
+}
+
+app.whenReady().then(() => {
+  win = new BrowserWindow({ fullscreen: true, frame: false, backgroundColor: '#0b0d12',
+    webPreferences: { preload: path.join(__dirname, 'preload.js') } });
+  win.setMenuBarVisibility(false);
+  win.on('resize', fit);
+  win.loadFile(path.join(__dirname, 'index.html'));
+  startGuideService();
+});
+
+ipcMain.on('go-home', goHome);
+ipcMain.handle('settings:get', () => readSettings());
+ipcMain.handle('settings:set', (_e, v) => {
+  fs.mkdirSync(path.dirname(SETTINGS), { recursive: true });
+  fs.writeFileSync(SETTINGS, JSON.stringify(v, null, 1));
+  if (v.mouseSpeed) try { svc?.stdin.write(`speed ${Number(v.mouseSpeed) | 0}\n`); } catch {}
+});
+ipcMain.handle('audio:get', async () => {
+  const vol = await run('wpctl', ['get-volume', '@DEFAULT_AUDIO_SINK@']);
+  const st = await run('wpctl', ['status']);
+  const block = (st.split('Sinks:')[1] || '').split('Sources:')[0] || '';
+  const sinks = block.split('\n').map(l => l.match(/^[\s│├└─]*(\*)?\s*(\d+)\.\s+(.+?)\s+\[vol/)).filter(Boolean)
+    .map(m => ({ id: Number(m[2]), name: m[3].replace(/^Built-in Audio /, ''), def: !!m[1] }));
+  return { vol: parseFloat((vol.match(/[\d.]+/) || [1])[0]), muted: /MUTED/.test(vol), sinks };
+});
+ipcMain.handle('audio:vol', (_e, v) => run('wpctl', ['set-volume', '@DEFAULT_AUDIO_SINK@', String(Math.max(0, Math.min(1.5, v)))]));
+ipcMain.handle('audio:mute', () => run('wpctl', ['set-mute', '@DEFAULT_AUDIO_SINK@', 'toggle']));
+ipcMain.handle('audio:sink', (_e, id) => run('wpctl', ['set-default', String(id | 0)]));
+ipcMain.handle('apps', () => apps.map(({ cmd, ua, stop, url, partition, ...pub }) => pub));
+ipcMain.handle('status', () => new Promise(res => execFile('nmcli', ['-t', '-f', 'TYPE,STATE,CONNECTION', 'dev'], { timeout: 3000 }, (err, out) => {
+  if (err) return res('');
+  const l = String(out).split('\n').map(x => x.split(':')).find(p => p[1] === 'connected' && (p[0] === 'wifi' || p[0] === 'ethernet'));
+  res(l ? (l[0] === 'wifi' ? l[2] : 'Wired') : 'Offline');
+})));
+ipcMain.handle('launch', (_e, i) => {
+  const a = apps[i];
+  if (a.quit) return app.quit();
+  if (a.url && a.embed !== false) return openEmbedded(a);
+  const cmd = (a.cmd || ['chromium', `--app=${a.url}`, '--start-fullscreen',
+      `--user-data-dir=%HOME%/.config/console-launcher/${a.partition}`,
+      '--password-store=basic', '--no-first-run', '--disable-session-crashed-bubble'])
+    .map(s => s.replace('%HOME%', os.homedir()).replace('%APP%', __dirname));
+  const child = spawn(cmd[0], cmd.slice(1), { stdio: 'ignore', detached: true });
+  current = { app: a, pid: child.pid };
+  padMode(!a.nopad);   // apps with their own controller support (Steam) get the raw pad
+  if (a.fullscreen) fullscreenWhenReady(a.fullscreen);
+  child.on('error', () => win.webContents.send('error', `Could not start ${a.name} (is "${cmd[0]}" installed?)`));
+  child.on('exit', () => { if (!a.stop && current && current.pid === child.pid) current = null; if (win) { win.show(); win.focus(); } });
+  child.unref();
+});
+app.on('will-quit', () => { svc?.kill(); try { fs.unlinkSync(SOCK); } catch {} });
+app.on('window-all-closed', () => app.quit());

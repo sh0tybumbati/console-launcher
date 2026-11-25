@@ -1,0 +1,198 @@
+[
+ {
+  "name": "YouTube",
+  "url": "https://www.youtube.com/tv",
+  "ua": "Mozilla/5.0 (Web0S; Linux/SmartTV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/79.0.3945.79 Safari/537.36 DMOST/2.0.0 (; LGE; webOSTV; WEBOS6.3.2 03.34.95; W6_lm21a;)",
+  "partition": "yt",
+  "c1": "#ff2a2a",
+  "c2": "#6d0010",
+  "tag": "Videos, music & live",
+  "style": "bold"
+ },
+ {
+  "name": "Netflix",
+  "url": "https://www.netflix.com",
+  "partition": "nf",
+  "c1": "#e50914",
+  "c2": "#2b0003",
+  "tag": "Series & films",
+  "style": "cond",
+  "mark": "NETFLIX"
+ },
+ {
+  "name": "Disney+",
+  "url": "https://www.disneyplus.com",
+  "partition": "web",
+  "c1": "#1a4bd8",
+  "c2": "#06163f",
+  "tag": "Stories for everyone",
+  "style": "serif",
+  "mark": "Disney+"
+ },
+ {
+  "name": "Prime Video",
+  "url": "https://www.primevideo.com",
+  "partition": "web",
+  "c1": "#00a8e1",
+  "c2": "#062a40",
+  "tag": "Movies, shows & originals",
+  "style": "light",
+  "mark": "Prime Video"
+ },
+ {
+  "name": "HBO Max",
+  "url": "https://play.hbomax.com",
+  "partition": "web",
+  "c1": "#7c3aff",
+  "c2": "#150a40",
+  "tag": "Prestige television",
+  "style": "bold",
+  "mark": "HBO max"
+ },
+ {
+  "name": "Hulu",
+  "url": "https://www.hulu.com",
+  "partition": "web",
+  "c1": "#1ce783",
+  "c2": "#073a22",
+  "tag": "Live TV & streaming",
+  "style": "bold",
+  "mark": "Hulu"
+ },
+ {
+  "name": "Apple TV",
+  "url": "https://tv.apple.com",
+  "partition": "web",
+  "c1": "#3a3a42",
+  "c2": "#050507",
+  "tag": "Apple Originals & movies",
+  "style": "light",
+  "mark": "tv"
+ },
+ {
+  "name": "Crunchyroll",
+  "url": "https://www.crunchyroll.com",
+  "partition": "web",
+  "c1": "#ff7a1c",
+  "c2": "#4a1d00",
+  "tag": "Anime",
+  "style": "bold",
+  "mark": "Crunchyroll"
+ },
+ {
+  "name": "Twitch",
+  "url": "https://www.twitch.tv",
+  "partition": "web",
+  "c1": "#9146ff",
+  "c2": "#240c52",
+  "tag": "Live streams",
+  "style": "bold",
+  "mark": "Twitch"
+ },
+ {
+  "name": "Spotify",
+  "url": "https://open.spotify.com",
+  "partition": "web",
+  "c1": "#1ed760",
+  "c2": "#05301a",
+  "tag": "Music & podcasts",
+  "style": "bold",
+  "mark": "Spotify"
+ },
+ {
+  "name": "Plex",
+  "url": "https://app.plex.tv",
+  "partition": "web",
+  "c1": "#f0a90c",
+  "c2": "#3d2a00",
+  "tag": "Your media library",
+  "style": "bold",
+  "mark": "Plex"
+ },
+ {
+  "name": "Pluto TV",
+  "url": "https://pluto.tv",
+  "partition": "web",
+  "c1": "#ffd60a",
+  "c2": "#5c4600",
+  "tag": "Free live TV",
+  "style": "bold",
+  "mark": "Pluto TV"
+ },
+ {
+  "name": "Stremio",
+  "cmd": [
+   "stremio-enhanced"
+  ],
+  "fullscreen": "stremio-enhanced",
+  "c1": "#7b5bf5",
+  "c2": "#1d1250",
+  "tag": "Movies, series & addons",
+  "style": "serif"
+ },
+ {
+  "name": "Steam",
+  "cmd": [
+   "steam",
+   "-gamepadui"
+  ],
+  "stop": [
+   "steam",
+   "-shutdown"
+  ],
+  "nopad": true,
+  "c1": "#2a8fd1",
+  "c2": "#07203a",
+  "tag": "Big Picture games",
+  "style": "bold"
+ },
+ {
+  "name": "RetroArch",
+  "cmd": [
+   "retroarch",
+   "-f"
+  ],
+  "nopad": true,
+  "c1": "#6b5bd6",
+  "c2": "#1a1440",
+  "tag": "Retro game emulation",
+  "style": "mono"
+ },
+ {
+  "name": "Power",
+  "power": true,
+  "c1": "#44444c",
+  "c2": "#0c0c10",
+  "tag": "Sleep, restart & shut down",
+  "style": "light"
+ },
+ {
+  "name": "Settings",
+  "settings": true,
+  "c1": "#5d6b82",
+  "c2": "#0e1219",
+  "tag": "Apps, sound & preferences",
+  "style": "light"
+ },
+ {
+  "name": "Reboot",
+  "cmd": [
+   "systemctl",
+   "reboot"
+  ],
+  "system": true
+ },
+ {
+  "name": "Shut Down",
+  "cmd": [
+   "systemctl",
+   "poweroff"
+  ],
+  "system": true
+ },
+ {
+  "name": "Exit to Desktop",
+  "quit": true,
+  "system": true
+ }
+]
