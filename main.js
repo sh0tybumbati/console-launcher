@@ -1,5 +1,6 @@
 const { app, BrowserWindow, WebContentsView, ipcMain } = require('electron');
 const net = require('net');
+const { screen } = require('electron');
 const { spawn, execFile } = require('child_process');
 const fs = require('fs'), path = require('path'), os = require('os');
 
@@ -39,9 +40,44 @@ function guidePressed() {
   win.show(); win.focus();
 }
 
+// ---- volume indicator ----
+let hudWin = null, hudTimer = null, hudBusy = false;
+const hudJS = (pct, muted, top) => `(()=>{let e=document.getElementById('__vol');
+ if(!e){e=document.createElement('div');e.id='__vol';document.documentElement.appendChild(e);}
+ e.style.cssText='position:fixed;left:50%;top:${top}px;transform:translateX(-50%);z-index:2147483647;display:flex;align-items:center;gap:16px;'
+  +'padding:14px 24px;border-radius:40px;background:rgba(18,18,22,.88);color:#fff;font:600 22px system-ui,sans-serif;'
+  +'box-shadow:0 10px 40px rgba(0,0,0,.5),inset 0 0 0 1px rgba(255,255,255,.14);pointer-events:none;transition:opacity .25s;opacity:1';
+ e.innerHTML='<span style="font-size:26px">${muted ? '🔇' : pct < 34 ? '🔈' : pct < 67 ? '🔉' : '🔊'}</span>'
+  +'<span style="width:240px;height:8px;border-radius:5px;background:rgba(255,255,255,.25);overflow:hidden"><i style="display:block;height:100%;width:${muted ? 0 : pct}%;background:#fff;border-radius:5px"></i></span>'
+  +'<span style="width:62px;text-align:right">${muted ? 'Muted' : pct + '%'}</span>';
+ clearTimeout(window.__volT);window.__volT=setTimeout(()=>{e.style.opacity=0},1600);})()`;
+
+async function showVolume() {
+  if (hudBusy) return; hudBusy = true;
+  setTimeout(() => { hudBusy = false; }, 90);
+  await new Promise(r => setTimeout(r, 70));            // let wpctl apply the step first
+  const out = await run('wpctl', ['get-volume', '@DEFAULT_AUDIO_SINK@']);
+  const m = out.match(/[\d.]+/); if (!m) return;
+  const pct = Math.round(parseFloat(m[0]) * 100), muted = /MUTED/.test(out);
+  if (view) { view.webContents.executeJavaScript(hudJS(pct, muted, 36)).catch(() => {}); return; }
+  if (!current) { win.webContents.executeJavaScript(hudJS(pct, muted, 36)).catch(() => {}); return; }
+  // external app on screen: small always-on-top overlay window (best effort under Wayland)
+  if (!hudWin || hudWin.isDestroyed()) {
+    hudWin = new BrowserWindow({ width: 520, height: 90, frame: false, transparent: true, alwaysOnTop: true, focusable: false,
+      skipTaskbar: true, show: false, hasShadow: false, resizable: false, webPreferences: { sandbox: true } });
+    hudWin.setIgnoreMouseEvents(true);
+    await hudWin.loadURL('data:text/html,<body style="margin:0;background:transparent;overflow:hidden">');
+  }
+  try { const { width } = screen.getPrimaryDisplay().bounds; hudWin.setPosition(Math.round((width - 520) / 2), 30); } catch {}
+  hudWin.setAlwaysOnTop(true, 'screen-saver');
+  await hudWin.webContents.executeJavaScript(hudJS(pct, muted, 0));
+  hudWin.showInactive();
+  clearTimeout(hudTimer); hudTimer = setTimeout(() => { if (hudWin && !hudWin.isDestroyed()) hudWin.hide(); }, 1800);
+}
+
 function startGuideService() {
   try { fs.unlinkSync(SOCK); } catch {}
-  net.createServer(c => c.on('data', d => { if (String(d).includes('home')) guidePressed(); })).listen(SOCK);
+  net.createServer(c => c.on('data', d => { const t = String(d); if (t.includes('home')) guidePressed(); else if (t.includes('vol')) showVolume(); })).listen(SOCK);
   svc = spawn('python3', ['-I', path.join(__dirname, 'guide-service.py')], { stdio: ['pipe', 'inherit', 'inherit'] });
   svc.stdin.on('error', () => {});
   const sp = readSettings().mouseSpeed; if (sp) svc.stdin.write(`speed ${sp | 0}\n`);

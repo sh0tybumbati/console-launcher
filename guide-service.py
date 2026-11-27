@@ -78,10 +78,10 @@ def absinfo(fd, code):
     _, mn, mx, _, _, _ = struct.unpack('6i', buf)
     return mn, mx
 
-def notify():
+def notify(msg=b'home'):
     try:
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.settimeout(1); s.connect(SOCK); s.sendall(b'home\n'); s.close()
+        s.settimeout(1); s.connect(SOCK); s.sendall(msg + b'\n'); s.close()
     except OSError: pass
 
 sel = selectors.DefaultSelector()
@@ -96,9 +96,12 @@ def volume_tick(now):
     d = (1 if trig['rt'] else 0) - (1 if trig['lt'] else 0)
     if not d or not mapping_on or now < vol_next: return
     vol_next = now + 0.12
-    try: subprocess.Popen(['wpctl', 'set-volume', '-l', '1.0', '@DEFAULT_AUDIO_SINK@', '3%+' if d > 0 else '3%-'],
-                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except OSError: pass
+    try:
+        subprocess.Popen(['wpctl', 'set-volume', '-l', '1.0', '@DEFAULT_AUDIO_SINK@', '3%+' if d > 0 else '3%-'],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return
+    notify(b'vol')    # launcher reads the new level and shows the indicator
 
 def rescan():
     for path in glob.glob('/dev/input/event*'):
