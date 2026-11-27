@@ -6,12 +6,13 @@
       right stick = mouse             RB / R3 = left click      LB = right click
     The launcher sends 'mode off' (e.g. for Steam, which has its own controller
     handling) and 'mode on' on stdin."""
-import fcntl, glob, os, selectors, socket, struct, sys, time
+import fcntl, glob, os, selectors, socket, struct, subprocess, sys, time
 
 EV_SYN, EV_KEY, EV_REL, EV_ABS = 0, 1, 2, 3
 BTN_A, BTN_B, BTN_X, BTN_Y, BTN_LB, BTN_RB = 304, 305, 307, 308, 310, 311
 BTN_SELECT, BTN_START, BTN_MODE, BTN_R3 = 314, 315, 316, 318
 ABS_X, ABS_Y, ABS_Z, ABS_RZ, ABS_HAT0X, ABS_HAT0Y = 0, 1, 2, 5, 16, 17
+ABS_GAS, ABS_BRAKE, BTN_TL2, BTN_TR2 = 9, 10, 312, 313   # right / left trigger (analog axes and/or buttons)
 KEY_ESC, KEY_ENTER, KEY_SPACE, KEY_F = 1, 28, 57, 33
 KEY_UP, KEY_LEFT, KEY_RIGHT, KEY_DOWN = 103, 105, 106, 108
 REL_X, REL_Y = 0, 1
@@ -88,13 +89,26 @@ devs = {}        # path -> dict(file, held, ranges)
 rstick = {ABS_Z: 0.0, ABS_RZ: 0.0}   # normalized right stick (latest from any pad)
 last_home = 0.0
 acc = [0.0, 0.0]
+trig = {'lt': False, 'rt': False}      # triggers held (volume down / up)
+vol_next = 0.0
+def volume_tick(now):
+    global vol_next
+    d = (1 if trig['rt'] else 0) - (1 if trig['lt'] else 0)
+    if not d or not mapping_on or now < vol_next: return
+    vol_next = now + 0.12
+    try: subprocess.Popen(['wpctl', 'set-volume', '-l', '1.0', '@DEFAULT_AUDIO_SINK@', '3%+' if d > 0 else '3%-'],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError: pass
 
 def rescan():
     for path in glob.glob('/dev/input/event*'):
         if path in devs or not is_gamepad(os.path.basename(path)): continue
         try:
             f = open(path, 'rb', buffering=0); os.set_blocking(f.fileno(), False)
-            rng = {a: absinfo(f.fileno(), a) for a in (ABS_X, ABS_Y, ABS_Z, ABS_RZ)}
+            rng = {}
+            for a in (ABS_X, ABS_Y, ABS_Z, ABS_RZ, ABS_GAS, ABS_BRAKE):
+                try: rng[a] = absinfo(f.fileno(), a)
+                except OSError: pass
         except OSError: continue
         devs[path] = {'f': f, 'held': set(), 'rng': rng, 'dir': {}}
         sel.register(f, selectors.EVENT_READ, path)
@@ -104,7 +118,7 @@ def drop(path):
     if not d: return
     try: sel.unregister(d['f']); d['f'].close()
     except Exception: pass
-    release_all(); rstick[ABS_Z] = rstick[ABS_RZ] = 0.0
+    release_all(); rstick[ABS_Z] = rstick[ABS_RZ] = 0.0; trig['lt'] = trig['rt'] = False
 
 def norm(d, code, v):
     mn, mx = d['rng'][code]; mid = (mn + mx) / 2; half = max((mx - mn) / 2, 1)
@@ -127,6 +141,8 @@ def handle(d, t, code, value):
         else: d['held'].discard(code)
         if value == 1 and (code == BTN_MODE or (code in (BTN_SELECT, BTN_START) and {BTN_SELECT, BTN_START} <= d['held'])):
             if time.time() - last_home > 0.8: last_home = time.time(); notify()
+        if code == BTN_TL2: trig['lt'] = bool(value)
+        elif code == BTN_TR2: trig['rt'] = bool(value)
         if code in BUTTON_KEYS:
             dev = mouse if BUTTON_KEYS[code] in (BTN_LEFT, BTN_RIGHT) else kbd
             press(dev, BUTTON_KEYS[code], bool(value))
@@ -136,6 +152,9 @@ def handle(d, t, code, value):
         elif code == ABS_X: set_dir(d, 'lx', KEY_LEFT, KEY_RIGHT, norm(d, code, value))
         elif code == ABS_Y: set_dir(d, 'ly', KEY_UP, KEY_DOWN, norm(d, code, value))
         elif code in (ABS_Z, ABS_RZ): rstick[code] = norm(d, code, value)
+        elif code in (ABS_GAS, ABS_BRAKE) and code in d['rng']:
+            mn, mx = d['rng'][code]
+            trig['rt' if code == ABS_GAS else 'lt'] = value > mn + 0.3 * (mx - mn)
 
 def mouse_tick(dt):
     if not (mouse and mapping_on): return
@@ -157,7 +176,7 @@ except (OSError, ValueError):
 inbuf = b''; next_scan = 0.0; lt = time.time()
 while True:
     if time.time() >= next_scan: rescan(); next_scan = time.time() + 3
-    moving = mapping_on and any(abs(v) >= 0.15 for v in rstick.values())
+    moving = mapping_on and (any(abs(v) >= 0.15 for v in rstick.values()) or trig['lt'] or trig['rt'])
     for key, _ in sel.select(timeout=0.01 if moving else 1):
         if key.data == 'stdin':
             try: chunk = os.read(0, 256)
@@ -166,7 +185,7 @@ while True:
             inbuf += chunk
             while b'\n' in inbuf:
                 line, inbuf = inbuf.split(b'\n', 1)
-                if line.strip() == b'mode off': mapping_on = False; release_all()
+                if line.strip() == b'mode off': mapping_on = False; release_all(); trig['lt'] = trig['rt'] = False
                 elif line.strip() == b'mode on': mapping_on = True
                 elif line.startswith(b'speed '):
                     try: MOUSE_SPEED = max(200.0, min(3000.0, float(line.split()[1])))
@@ -182,5 +201,5 @@ while True:
             _, _, t, code, value = struct.unpack_from(FMT, data, off)
             handle(d, t, code, value)
     now = time.time()
-    if moving: mouse_tick(now - lt)
+    if moving: mouse_tick(now - lt); volume_tick(now)
     lt = now

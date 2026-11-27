@@ -31,5 +31,5 @@ Adds a "Console" GDM session running the launcher on labwc, and optionally enabl
 - Controller button codes are at the top of `guide-service.py` (written for an Xbox-style pad).
 
 ## Controller map
-d-pad / left stick = arrows, A = Enter, B = Esc, X = Space, Y = F,
+d-pad / left stick = arrows, A = Enter, B = Esc, X = Space, Y = F, LT / RT = volume down / up,
 right stick = mouse, RB / R3 = left click, LB = right click, Guide = home.
