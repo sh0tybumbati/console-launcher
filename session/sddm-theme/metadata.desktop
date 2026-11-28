@@ -1,0 +1,7 @@
+[SddmGreeterTheme]
+Name=Omarchy + sessions
+Description=The Omarchy login theme with a session switcher (Omarchy by default)
+Author=console-launcher
+Type=sddm-theme
+Version=1.0
+QtVersion=6

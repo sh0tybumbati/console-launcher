@@ -8,6 +8,8 @@ set -e
 DIR="$(dirname "$(readlink -f "$0")")"; USER_NAME="${SUDO_USER:-$USER}"
 ENTRY=/usr/share/wayland-sessions/console.desktop
 SDDM_CONF=/etc/sddm.conf.d/zz-console-autologin.conf   # read last, so it beats e.g. Omarchy's autologin.conf
+SDDM_THEME_CONF=/etc/sddm.conf.d/zz-console-theme.conf
+SDDM_THEME=/usr/share/sddm/themes/omarchy-sessions
 [ "$(id -u)" -eq 0 ] || { echo "Run with sudo."; exit 1; }
 
 dm() {   # which display manager is enabled
@@ -18,7 +20,7 @@ dm() {   # which display manager is enabled
 }
 
 if [ "$1" = "--uninstall" ]; then
-  rm -f "$ENTRY" "$SDDM_CONF"
+  rm -f "$ENTRY" "$SDDM_CONF" "$SDDM_THEME_CONF"; rm -rf "$SDDM_THEME"
   [ -f /etc/gdm/custom.conf ] && sed -i '/^# console-launcher$/,+2d' /etc/gdm/custom.conf
   [ -f /etc/greetd/config.toml ] && sed -i '/^# console-launcher begin$/,/^# console-launcher end$/d' /etc/greetd/config.toml
   echo "Removed the Console session."; exit 0
@@ -36,7 +38,19 @@ Exec=$DIR/session/console-session
 Type=Application
 DesktopNames=Console
 EOT
-echo "Installed the Console session ($ENTRY). Pick it on the login screen."
+echo "Installed the Console session ($ENTRY)."
+
+# Omarchy's login theme has no session picker (it always starts Omarchy). Install a copy that adds
+# one, still defaulting to Omarchy, and select it in our own drop-in so Omarchy's files stay untouched.
+if [ "$(dm)" = sddm ] && [ -d /usr/share/sddm/themes/omarchy ]; then
+  rm -rf "$SDDM_THEME"; mkdir -p "$SDDM_THEME"
+  cp "$DIR"/session/sddm-theme/* "$SDDM_THEME"/
+  for f in /usr/share/sddm/themes/omarchy/*.png; do ln -sf "$f" "$SDDM_THEME"/; done   # follow Omarchy's artwork
+  printf '[Theme]\nCurrent=omarchy-sessions\n' > "$SDDM_THEME_CONF"
+  echo "Login screen: use the arrow keys (or click the arrows) under the password box to pick Omarchy or Console."
+else
+  echo "Pick it from your login screen's session menu."
+fi
 
 [ "$1" = "--autologin" ] || exit 0
 case "$(dm)" in
