@@ -28,6 +28,7 @@ fi
 
 command -v labwc >/dev/null || { echo "labwc is not installed (Arch: pacman -S labwc)."; exit 1; }
 command -v electron >/dev/null || echo "Warning: electron is not on PATH; the launcher will not start."
+for t in wlopm swayidle; do command -v $t >/dev/null || echo "Optional: install $t (screen off / idle detection in the session)."; done
 id -nG "$USER_NAME" | grep -qw input || echo "Note: add $USER_NAME to the 'input' group for the controller service (usermod -aG input $USER_NAME)."
 
 cat > "$ENTRY" <<EOT

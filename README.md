@@ -53,6 +53,11 @@ In the session:
   Web apps are paused while you are home.
 - The launcher is supervised (`session/supervisor`): it restarts after a crash and after an update,
   and *Power → Sign out* ends the session. Logs: `~/.local/state/console-launcher/launcher.log`.
+- **Screen off and sleep:** Settings → *Screen off after* (default 15 min) and *Sleep after* (default never).
+  Anything playing sound, a controller press, or (with `swayidle`) keyboard/mouse counts as activity.
+  The press that wakes the screen is swallowed, so it doesn't also open something. Power → Sleep suspends.
+  Optional: `sudo pacman -S wlopm swayidle`. With `wlopm` the TV really switches off (without it the
+  screen just goes black), and with `swayidle` the keyboard and mouse count too.
 - Keyboard escape hatches: Super+Esc = home, Ctrl+Alt+T = terminal, Ctrl+Alt+Backspace = leave.
 
 How it raises itself: Wayland gives apps no way to bring their own window forward, so the controller
@@ -85,4 +90,6 @@ service's virtual keyboard (US layout), so that part needs the Console session.
 
 ## Controller map
 d-pad / left stick = arrows, A = Enter, B = Esc, X = Space, Y = F, LT / RT = volume down / up,
-right stick = mouse, RB / R3 = left click, LB = right click, Guide = home, Select = on-screen keyboard.
+right stick = mouse, RB / R3 = left click, LB = right click, Guide = home (or hold Menu for a second),
+Select = on-screen keyboard. Controller batteries show in the top bar when the driver reports them
+(wireless Xbox via xpadneo, DualSense/DualShock; wired pads have none).

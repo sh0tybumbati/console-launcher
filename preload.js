@@ -22,6 +22,9 @@ contextBridge.exposeInMainWorld('api', {
   conn: (fn, ...a) => ipcRenderer.invoke('conn', fn, ...a),
   display: () => ipcRenderer.invoke('display:get'),
   setDisplay: (name, c) => ipcRenderer.invoke('display:set', name, c),
+  sleep: () => ipcRenderer.invoke('sleep'),
+  batteries: () => ipcRenderer.invoke('batteries'),
+  powerTools: () => ipcRenderer.invoke('power:tools'),
   onBusy: f => ipcRenderer.on('busy', (_e, t, on) => f(t, on)),
   onError: f => ipcRenderer.on('error', (_e, m) => f(m)),
 });

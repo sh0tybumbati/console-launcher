@@ -63,6 +63,12 @@ except OSError as e:
     kbd = mouse = None
 
 mapping_on = True
+blank_on = False        # screen is off: the first press only wakes it (and is not passed on)
+last_act = 0.0
+def activity():         # tell the launcher someone is using a pad (screen-off timer), at most every 3 s
+    global last_act
+    if time.time() - last_act > 3: last_act = time.time(); notify(b'act')
+start_at = 0.0; start_fired = False   # hold Menu (Start) for a second = Home
 osk_on = False          # on-screen keyboard open: pad presses go to it instead of becoming keys
 held_keys = set()
 OSK_PAD = {KEY_UP: 'up', KEY_DOWN: 'down', KEY_LEFT: 'left', KEY_RIGHT: 'right',
@@ -175,14 +181,23 @@ def set_dir(d, axis, neg_key, pos_key, value, on_thr=0.55, off_thr=0.35):
         d['dir'][axis] = new
 
 def handle(d, t, code, value):
-    global last_home
+    global last_home, last_act, start_at, start_fired
+    if t == EV_KEY and value == 1: activity()
+    elif t == EV_ABS and code in (ABS_HAT0X, ABS_HAT0Y) and value: activity()
+    elif t == EV_ABS and code in (ABS_X, ABS_Y) and code in d['rng'] and abs(norm(d, code, value)) > 0.6: activity()
+    if blank_on:
+        if t == EV_KEY and value == 1: last_act = 0; activity()   # wake now, swallow the press
+        return
+    if t == EV_KEY and code == BTN_START:
+        if value == 1 and BTN_SELECT not in d['held']: start_at, start_fired = time.time(), False
+        elif value == 0: start_at = 0.0
     if t == EV_KEY:
         if value: d['held'].add(code)
         else: d['held'].discard(code)
         if code == BTN_SELECT and value == 1: d['combo'] = False
         if value == 1 and (code == BTN_MODE or (code in (BTN_SELECT, BTN_START) and {BTN_SELECT, BTN_START} <= d['held'])):
             if time.time() - last_home > 0.8: last_home = time.time(); log('home button'); notify()
-            d['combo'] = True
+            d['combo'] = True; start_at = 0.0
         # Select tapped on its own toggles the on-screen keyboard; Start is Enter while it is open.
         if code == BTN_SELECT and value == 0 and not d.get('combo'): notify(b'osk')
         if code == BTN_START and value == 1 and osk_on and BTN_SELECT not in d['held']: notify(b'pad start')
@@ -222,6 +237,9 @@ inbuf = b''; next_scan = 0.0; lt = time.time()
 while True:
     if time.time() >= next_scan: rescan(); next_scan = time.time() + 3
     moving = mapping_on and (any(abs(v) >= 0.15 for v in rstick.values()) or trig['lt'] or trig['rt'])
+    if start_at and not start_fired and time.time() - start_at >= 1.0 and time.time() - last_home > 0.8:
+        start_fired = True; last_home = time.time(); log('menu held: home'); notify()
+    if start_at and not start_fired: moving = True        # wake up often enough to time the hold
     for key, _ in sel.select(timeout=0.01 if moving else 1):
         if key.data == 'stdin':
             try: chunk = os.read(0, 256)
@@ -232,6 +250,8 @@ while True:
                 line, inbuf = inbuf.split(b'\n', 1)
                 if line.strip() == b'mode off': mapping_on = False; release_all(); trig['lt'] = trig['rt'] = False
                 elif line.strip() == b'mode on': mapping_on = True
+                elif line.strip() == b'blank on': blank_on = True; release_all()
+                elif line.strip() == b'blank off': blank_on = False
                 elif line.strip() == b'osk on': osk_on = True; release_all()
                 elif line.strip() == b'osk off': osk_on = False
                 elif line.startswith(b'type '): type_text(line[5:].decode('utf-8', 'ignore'))

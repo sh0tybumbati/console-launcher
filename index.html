@@ -17,6 +17,7 @@
   #net{font-size:16px;opacity:.7;display:flex;align-items:center;gap:8px}
   #net:before{content:"";width:8px;height:8px;border-radius:50%;background:#4ade80;box-shadow:0 0 10px #4ade80}
   #net.off:before{background:#f87171;box-shadow:0 0 10px #f87171}
+  #pads{display:flex;gap:16px;font-size:16px;opacity:.75}#pads span.low{color:#f87171;opacity:1;font-weight:600}
   #upd{display:none;font-size:15px;padding:5px 14px;border-radius:20px;background:#ffd60a;color:#111;font-weight:600}
   #upd.on{display:block}
   #temps{font-size:16px;opacity:.7;display:flex;gap:18px}
@@ -154,7 +155,7 @@
   body.horiz #hint{display:none}
 </style>
 <div id="glow"></div><div id="vig"></div><div id="grain"></div>
-<div id="top"><div id="brand">Console</div><div id="right"><div id="upd">Update available</div><div id="temps"></div><div id="net"></div><div id="date"></div><div id="clock"></div></div></div>
+<div id="top"><div id="brand">Console</div><div id="right"><div id="upd">Update available</div><div id="pads"></div><div id="temps"></div><div id="net"></div><div id="date"></div><div id="clock"></div></div></div>
 <div id="info"><div class="kicker" id="kick"></div><h1 id="ititle"></h1><p id="itag"></p>
   <span class="btn"><b>A</b><span id="verb">Open</span></span><span class="btn close"><b>Y</b><span>Close</span></span></div>
 <div id="stage"></div><div id="ticks"></div>
@@ -240,12 +241,12 @@ function build(keepName){
 }
 const save=()=>api.saveSettings(S);
 // ---- power menu ----
-let POWER=[['Restart','Reboot'],['Shut down','Shut Down'],['Exit to desktop','Exit to Desktop']];
+let POWER=[['Sleep','sleep'],['Restart','Reboot'],['Shut down','Shut Down'],['Exit to desktop','Exit to Desktop']];
 function drawPower(){popts.innerHTML='';POWER.forEach((p,i)=>{const d=document.createElement('div');d.className='opt'+(i===psel?' on':'');d.textContent=p[0];
   d.onclick=()=>{psel=i;firePower();};popts.appendChild(d);});}
 function openPower(){powerOpen=true;psel=0;drawPower();power.classList.add('on');ok();}
 function closePower(){powerOpen=false;power.classList.remove('on');back();}
-function firePower(){const t=all.find(a=>a.name===POWER[psel][1]);ok();api.launch(t.idx);closePower();}
+function firePower(){if(POWER[psel][1]==='sleep'){ok();closePower();api.sleep();return;}const t=all.find(a=>a.name===POWER[psel][1]);ok();api.launch(t.idx);closePower();}
 // ---- settings ----
 let stack=[],srow=0,grab=false,resetArm=false,audio={vol:1,muted:false,sinks:[]},netName='';
 const bar=v=>`<span class=bar><i style="width:${Math.round(v*100)}%"></i></span>`;
@@ -268,6 +269,11 @@ function screenRoot(){return {title:'Settings',desc:'Customize your console.',ro
   {l:'Temperature unit',v:()=>pill(S.fahrenheit?'°F':'°C'),enter:()=>{S.fahrenheit=!S.fahrenheit;save();temps();},hint:'Unit for the CPU/GPU temperatures in the top bar.'},
   {l:'Cursor speed',v:()=>bar((S.mouseSpeed-300)/1700)+pill(S.mouseSpeed),
     adj:d=>{S.mouseSpeed=Math.max(300,Math.min(2000,S.mouseSpeed+d*100));save();tick();},hint:'Right-stick mouse speed for apps that need a pointer.'},
+  ...(ENV.session?[
+  {l:'Screen off after',v:()=>pill(mins(S.screenOff??15)),adj:d=>{S.screenOff=step(OFF_STEPS,S.screenOff??15,d);save();},enter:()=>{S.screenOff=step(OFF_STEPS,S.screenOff??15,1);save();},
+    hint:'When nothing is playing and nobody touches a controller.'+(PT.wlopm?'':' Install wlopm to switch the TV off; for now the screen just goes black.')},
+  {l:'Sleep after',v:()=>pill(mins(S.sleepAfter??0)),adj:d=>{S.sleepAfter=step(SLEEP_STEPS,S.sleepAfter??0,d);save();},enter:()=>{S.sleepAfter=step(SLEEP_STEPS,S.sleepAfter??0,1);save();},
+    hint:'Put the whole PC to sleep when idle. Wake it with the power button or keyboard.'}]:[]),
   {l:'Display',v:()=>pill(dispSummary()),enter:()=>push('display'),hint:'Resolution, refresh rate and scale.'},
   {l:'Wi-Fi',v:()=>pill(netName||'—'),enter:()=>push('wifi'),hint:'Choose a network and connect.'},
   {l:'Bluetooth',v:()=>pill(btSummary()),enter:()=>push('bt'),hint:'Pair controllers, headsets and remotes.'},
@@ -352,6 +358,10 @@ function leaveScreen(n){clearInterval(poll);arm='';
   if(n==='btscan')api.conn('btScan',false);if(n==='pw'){api.openKeyboard(false);pwVal='';}
   const t=stack[stack.length-1];if(t&&t!==n)enterScreen(t);}
 function popScreen(){const n=stack.pop();srow=0;leaveScreen(n);drawSettings();back();}
+// ---- idle ----
+const OFF_STEPS=[0,5,10,15,30,60],SLEEP_STEPS=[0,30,60,120,240];let PT={wlopm:true,swayidle:true};
+const mins=m=>m?(m>=60?m/60+' h':m+' min'):'Never';
+const step=(list,v,d)=>list[(Math.max(0,list.indexOf(v))+d+list.length)%list.length];
 // ---- Display ----
 let DSP={outputs:[]},dOut=0,dPend=null,dPrev=null,dLeft=0,dTimer=0;
 const SCALES=[1,1.25,1.5,1.75,2,2.5,3];
@@ -449,7 +459,7 @@ api.onUpdate(showUpd);api.update().then(showUpd);
 (async()=>{
   S={...DEF,...(await api.getSettings())};S.hidden=S.hidden||[];S.order=S.order||[];
   all=(await api.apps()).map((a,i)=>({...a,idx:i}));
-  ENV=await api.env();POWER[2][0]=ENV.session?'Sign out':'Quit Console';
+  ENV=await api.env();POWER[3][0]=ENV.session?'Sign out':'Quit Console';PT=await api.powerTools();
   RUN=await api.running();
   build(S.last);
 })();
@@ -482,4 +492,10 @@ async function temps(){
     .map(([n,c])=>`<span class="${cls(c)}">${n} ${f(c)}${u}</span>`).join('');
 }
 temps();setInterval(temps,5000);
+async function pads(){let b=[];try{b=await api.batteries();}catch{}
+  const lvl={Critical:5,Low:15,Normal:50,High:80,Full:100};
+  document.getElementById('pads').innerHTML=b.map(x=>{const p=x.percent??lvl[x.level]??null;
+    const txt=x.percent!=null?x.percent+'%':(x.level||'');
+    return `<span class="${p!=null&&p<=20&&!x.charging?'low':''}" title="${esc(x.name)}">🎮 ${x.charging?'⚡':''}${txt}</span>`;}).join('');}
+pads();setInterval(pads,30000);
 </script>

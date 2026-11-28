@@ -9,6 +9,7 @@ let win, view = null, current = null, svc = null;
 // In the Console session (labwc) apps keep running behind Home; elsewhere Home closes them.
 const wm = require('./platform/linux/wm');
 const display = require('./platform/linux/display');
+const power = require('./platform/linux/power');
 const SESSION = !!process.env.CONSOLE_SESSION, SUPERVISED = !!process.env.CONSOLE_SUPERVISED;
 // Apps keep running behind Home wherever we can switch windows both ways (labwc session, Hyprland).
 const MULTI = wm.canSwitch;
@@ -92,6 +93,7 @@ function padMode(on) { try { svc?.stdin.write(on ? 'mode on\n' : 'mode off\n'); 
 
 // Guide: from an app, go home (app keeps running in the session); from home, back to the app.
 function guidePressed() {
+  if (idle.blank) return wake();
   console.log(`[home] guide: fg=${fg} view=${!!view} app=${current?.app.name || '-'} osk=${oskOpen}`);
   if (oskOpen) return setOsk(false);
   if (fg === 'home' && MULTI && (view || current)) return resume();
@@ -151,6 +153,7 @@ ipcMain.on('osk:out', (_e, v) => {
   wc.sendInputEvent({ type: 'keyUp', keyCode });
 });
 ipcMain.on('osk:close', () => setOsk(false));
+ipcMain.on('osk:wake', () => activity());
 ipcMain.handle('osk:open', (_e, on) => setOsk(on !== false));
 
 // ---- volume indicator ----
@@ -195,6 +198,7 @@ function startGuideService() {
     for (const t of String(d).split('\n')) {
       if (t === 'home') guidePressed();
       else if (t === 'vol') showVolume();
+      else if (t === 'act') activity();
       else if (t === 'osk') setOsk(!oskOpen);
       else if (t.startsWith('pad ')) oskWC()?.send('osk:pad', t.slice(4));
     }
@@ -258,8 +262,49 @@ app.whenReady().then(() => {
   if (process.env.CONSOLE_DEBUG) win.webContents.on('console-message', (e) => console.log('[ui]', e.message));
   startGuideService();
   startUpdates();
-  display.restore(readSettings().display);     // Console session: saved resolution/scale per output
+  display.restore(readSettings().display);
+  startIdle();     // Console session: saved resolution/scale per output
 });
+
+// ---- screen off + sleep (Console session only; a desktop has its own idle handling) ----
+// Activity = a pad press (from the controller service), keyboard/mouse (swayidle, if installed),
+// or something playing sound. Settings: screenOff / sleepAfter, in minutes (0 = never).
+const idle = { last: Date.now(), blank: false, kbIdle: true, sway: null, overlay: false };
+function activity() { idle.last = Date.now(); if (idle.blank) wake(); }
+async function blankScreen() {
+  if (idle.blank) return;
+  idle.blank = true; console.log('[idle] screen off');
+  try { svc?.stdin.write('blank on\n'); } catch {}
+  if (!(await power.displayPower(false))) { idle.overlay = true; overlay?.setIgnoreMouseEvents(false); overlay?.webContents.send('osk:blank', true); }
+}
+async function wake() {
+  if (!idle.blank) return;
+  idle.blank = false; idle.last = Date.now(); console.log('[idle] screen on');
+  try { svc?.stdin.write('blank off\n'); } catch {}
+  if (idle.overlay) { idle.overlay = false; overlay?.webContents.send('osk:blank', false); overlay?.setIgnoreMouseEvents(!oskOpen); }
+  else await power.displayPower(true);
+}
+function goToSleep() {
+  console.log('[idle] suspend');
+  hideView();          // pauses a web app's video
+  power.suspend();
+  setTimeout(() => { idle.last = Date.now(); wake(); }, 3000);   // runs again once we resume
+}
+function startIdle() {
+  if (!SESSION) return;
+  idle.sway = power.watchInput(10, () => { idle.kbIdle = true; }, () => { idle.kbIdle = false; activity(); });
+  if (idle.sway) idle.kbIdle = false;
+  setInterval(async () => {
+    const st = readSettings(), off = st.screenOff ?? 15, sleep = st.sleepAfter ?? 0;
+    if (!idle.kbIdle || await power.mediaPlaying()) idle.last = Date.now();
+    const mins = (Date.now() - idle.last) / 60000;
+    if (sleep && mins >= sleep) { idle.last = Date.now(); goToSleep(); return; }
+    if (off && mins >= off) blankScreen();
+  }, 5000);
+}
+ipcMain.handle('sleep', () => goToSleep());
+ipcMain.handle('batteries', () => power.deviceBatteries());
+ipcMain.handle('power:tools', () => ({ wlopm: power.has('wlopm'), swayidle: power.has('swayidle') }));
 
 // ---- updates: check at start and every 6 h; install automatically only while idle at home ----
 const UPDATE_EVERY = 6 * 3600e3;
@@ -392,5 +437,5 @@ function launchApp(i) {
   });
   child.unref();
 }
-app.on('will-quit', () => { conn.stop(); svc?.kill(); try { fs.unlinkSync(SOCK); } catch {} });
+app.on('will-quit', () => { idle.sway?.kill(); conn.stop(); svc?.kill(); try { fs.unlinkSync(SOCK); } catch {} });
 app.on('window-all-closed', () => app.quit());
