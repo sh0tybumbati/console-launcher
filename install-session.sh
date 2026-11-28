@@ -7,7 +7,7 @@
 set -e
 DIR="$(dirname "$(readlink -f "$0")")"; USER_NAME="${SUDO_USER:-$USER}"
 ENTRY=/usr/share/wayland-sessions/console.desktop
-SDDM_CONF=/etc/sddm.conf.d/50-console-autologin.conf
+SDDM_CONF=/etc/sddm.conf.d/zz-console-autologin.conf   # read last, so it beats e.g. Omarchy's autologin.conf
 [ "$(id -u)" -eq 0 ] || { echo "Run with sudo."; exit 1; }
 
 dm() {   # which display manager is enabled
