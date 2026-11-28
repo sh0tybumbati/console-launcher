@@ -409,7 +409,7 @@ api.onUpdate(showUpd);api.update().then(showUpd);
 (async()=>{
   S={...DEF,...(await api.getSettings())};S.hidden=S.hidden||[];S.order=S.order||[];
   all=(await api.apps()).map((a,i)=>({...a,idx:i}));
-  ENV=await api.env();if(ENV.session)POWER[2][0]='Sign out';
+  ENV=await api.env();POWER[2][0]=ENV.session?'Sign out':'Quit Console';
   RUN=await api.running();
   build(S.last);
 })();

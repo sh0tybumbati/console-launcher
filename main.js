@@ -7,7 +7,11 @@ const fs = require('fs'), path = require('path'), os = require('os');
 const apps = JSON.parse(fs.readFileSync(process.env.CONSOLE_APPS || path.join(__dirname, 'apps.json'), 'utf8'));
 let win, view = null, current = null, svc = null;
 // In the Console session (labwc) apps keep running behind Home; elsewhere Home closes them.
+const wm = require('./platform/linux/wm');
 const SESSION = !!process.env.CONSOLE_SESSION, SUPERVISED = !!process.env.CONSOLE_SUPERVISED;
+// Apps keep running behind Home wherever we can switch windows both ways (labwc session, Hyprland).
+const MULTI = wm.canSwitch;
+const appClass = a => a.wmclass || a.fullscreen;   // window class pattern, for apps not in our process tree
 let fg = 'home', viewApp = null;   // fg: what is on screen: 'home' | 'view' | 'ext'
 const SETTINGS = path.join(os.homedir(), '.config', 'console-launcher', 'settings.json');
 const readSettings = () => { try { return JSON.parse(fs.readFileSync(SETTINGS, 'utf8')); } catch { return {}; } };
@@ -38,6 +42,7 @@ const sendRunning = () => { if (win && !win.isDestroyed()) win.webContents.send(
 // Bring the launcher forward. Wayland gives clients no way to raise themselves, so in the
 // session the controller service presses F13, which labwc's rc.xml binds to focus+raise it.
 function raiseLauncher() {
+  if (wm.kind === 'hyprland') { wm.focusLauncher(); return; }
   if (SESSION) {
     if (svc && svc.exitCode === null) { try { svc.stdin.write('key home\n'); } catch {} }
     else spawn('wtype', ['-k', 'F13'], { stdio: 'ignore' }).on('error', () => {});   // no controller service
@@ -59,7 +64,7 @@ function closeView() {
   if (fg === 'view') fg = 'home';
   win.webContents.focus(); sendRunning();
 }
-const goHome = () => SESSION ? hideView() : closeView();
+const goHome = () => MULTI ? hideView() : closeView();
 
 function closeExternal() {
   if (!current) return;
@@ -76,7 +81,8 @@ function resume() {
     win.contentView.addChildView(view); fit(); fg = 'view'; view.webContents.focus(); padMode(true); stackOsk();
   } else if (current && fg !== 'ext') {
     fg = 'ext'; padMode(!current.app.nopad);
-    win.minimize();        // the app is the next window down; labwc focuses it
+    if (wm.kind === 'hyprland') wm.focusPid(current.pid, appClass(current.app));
+    else win.minimize();   // labwc: the app is the next window down and gets focus
   }
 }
 
@@ -87,10 +93,10 @@ function padMode(on) { try { svc?.stdin.write(on ? 'mode on\n' : 'mode off\n'); 
 function guidePressed() {
   console.log(`[home] guide: fg=${fg} view=${!!view} app=${current?.app.name || '-'} osk=${oskOpen}`);
   if (oskOpen) return setOsk(false);
-  if (fg === 'home' && SESSION && (view || current)) return resume();
+  if (fg === 'home' && MULTI && (view || current)) return resume();
   padMode(true);
   if (fg === 'view') return goHome();
-  if (current && !SESSION) closeExternal();
+  if (current && !MULTI) closeExternal();
   fg = 'home';
   raiseLauncher(); sendRunning();
 }
@@ -233,12 +239,20 @@ function openEmbedded(a) {
   sendRunning();
 }
 
+// One launcher at a time (it can be started from Roost, the app launcher or the session).
+if (!app.requestSingleInstanceLock()) { app.exit(0); }
+app.on('second-instance', () => { if (win) raiseLauncher(); });
+
 app.whenReady().then(() => {
   createOverlay();       // first, so the launcher window maps after it and takes focus
   win = new BrowserWindow({ fullscreen: true, frame: false, backgroundColor: '#0b0d12',
     webPreferences: { preload: path.join(__dirname, 'preload.js') } });
   win.setMenuBarVisibility(false);
   win.on('resize', fit);
+  // F11: fullscreen <-> window, for running it as an app on a desktop
+  win.webContents.on('before-input-event', (e, i) => {
+    if (i.type === 'keyDown' && i.key === 'F11' && !SESSION) { e.preventDefault(); win.setFullScreen(!win.isFullScreen()); }
+  });
   win.loadFile(path.join(__dirname, 'index.html'));
   if (process.env.CONSOLE_DEBUG) win.webContents.on('console-message', (e) => console.log('[ui]', e.message));
   startGuideService();
@@ -266,7 +280,7 @@ async function installUpdate() {
 const CONN = new Set(['wifiState', 'wifiConnect', 'wifiDisconnect', 'wifiForget', 'wifiRadio',
   'btState', 'btPower', 'btScan', 'btPair', 'btConnect', 'btDisconnect', 'btRemove']);
 ipcMain.handle('conn', async (_e, fn, ...args) => CONN.has(fn) ? conn[fn](...args) : null);
-ipcMain.handle('env', () => ({ session: SESSION, platform: process.platform }));
+ipcMain.handle('env', () => ({ session: SESSION, wm: wm.kind, platform: process.platform }));
 ipcMain.handle('running', () => running());
 ipcMain.handle('close-running', () => closeRunning());
 ipcMain.handle('update:get', () => updater.get());
@@ -363,7 +377,8 @@ function launchApp(i) {
   const child = spawn(cmd[0], cmd.slice(1), { stdio: 'ignore', detached: true });
   current = { app: a, pid: child.pid }; fg = 'ext'; sendRunning();
   padMode(!a.nopad);   // apps with their own controller support (Steam) get the raw pad
-  if (a.fullscreen && !SESSION) fullscreenWhenReady(a.fullscreen);   // labwc maximizes everything itself
+  if (wm.kind === 'hyprland') wm.whenWindow(child.pid, appClass(a));          // focus + fullscreen it
+  else if (a.fullscreen && !SESSION) fullscreenWhenReady(a.fullscreen);     // labwc maximizes everything itself
   child.on('error', () => win.webContents.send('error', `Could not start ${a.name} (is "${cmd[0]}" installed?)`));
   child.on('exit', () => {
     if (a.stop || !current || current.pid !== child.pid) return;   // Steam's launcher pid exits early

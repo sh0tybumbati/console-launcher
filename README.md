@@ -28,6 +28,14 @@ Requires: `electron`, `python3`, `chromium` (for web apps), `xdotool` (Stremio f
 `wpctl` (volume), `nmcli` (network status). Your user needs read access to `/dev/input`
 (`input` group) and `/dev/uinput` for the controller service.
 
+## Run it as an app on your desktop
+    ./install-app.sh           # adds "Console" to your app launcher (no sudo); --remove to undo
+
+Or start `./run.sh` from anywhere (Roost, a terminal, a keybinding). Only one copy runs; starting it
+again brings the running one forward. It opens fullscreen; F11 switches to a window.
+On **Hyprland** (e.g. Omarchy) it works like the session: Guide goes home and the app keeps running
+behind it, apps are focused and made fullscreen with `hyprctl`. On other desktops Guide closes the app.
+
 ## Console session (Linux desktop environment)
 The launcher can be the whole desktop: a "Console" login session runs it on the
 [labwc](https://labwc.github.io) compositor with its own config in `session/labwc/`.
