@@ -9,7 +9,8 @@ is controllable, and gives you a Guide button that returns you home from anywher
 - Vertical record-sleeve shelf with ambient colour glow, spinning vinyl and UI sounds
 - YouTube TV embedded in the launcher; other web apps open fullscreen in Chromium (Widevine)
 - Native apps: Stremio Enhanced (auto-fullscreen), Steam Big Picture, RetroArch
-- Settings: show/hide/reorder apps, volume, audio output, sounds, clock, cursor speed
+- Settings: show/hide/reorder apps, Wi-Fi (scan, join with the on-screen keyboard, forget),
+  Bluetooth (pair controllers and headsets, connect, remove), volume, audio output, sounds, clock, cursor speed
 - Power menu: restart, shut down, exit to desktop
 - Guide button (or Select+Start) closes the running app and returns to the launcher
 
@@ -75,5 +76,4 @@ service's virtual keyboard (US layout), so that part needs the Console session.
 
 ## Controller map
 d-pad / left stick = arrows, A = Enter, B = Esc, X = Space, Y = F, LT / RT = volume down / up,
-right stick = mouse, RB / R3 = left click, LB = right click, Guide = home, Select = on-screen keyboard,
-LT / RT = volume.
+right stick = mouse, RB / R3 = left click, LB = right click, Guide = home, Select = on-screen keyboard.

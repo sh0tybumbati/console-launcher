@@ -110,7 +110,7 @@
   #sside p{font-size:18px;opacity:.6;font-weight:300;line-height:1.5}
   #sside .keys{margin-top:34px;font-size:15px;opacity:.55;line-height:2.1}
   #sside .keys b{padding:3px 9px;border-radius:7px;border:1px solid #fff6;font-size:13px;margin-right:8px}
-  #sbody{flex:1;overflow:hidden;display:flex;flex-direction:column;gap:10px;justify-content:center}
+  #sbody{flex:1;overflow:hidden;display:flex;flex-direction:column;gap:10px;justify-content:safe center;padding:12px 0}
   .row{display:flex;align-items:center;justify-content:space-between;padding:16px 26px;border-radius:14px;font-size:23px;font-weight:300;
     background:#ffffff0d;border:1px solid #ffffff10;transition:background .15s,transform .15s}
   .row .v{opacity:.75;font-size:20px;display:flex;align-items:center;gap:14px;font-weight:400}
@@ -118,6 +118,13 @@
   .row.on .v{opacity:.85}
   .row.grab{background:#ffd60a;color:#111;transform:scale(1.04)}
   .row.off{opacity:.45}
+  .row.in input{flex:0 0 55%;font:400 22px 'Noto Sans',system-ui,sans-serif;padding:8px 16px;border-radius:10px;border:0;outline:0;background:#ffffff1a;color:inherit}
+  .row.in.on input{background:#0000001a;color:#111}
+  .sig{display:inline-flex;align-items:flex-end;gap:3px;height:18px}.sig i{width:5px;border-radius:2px;background:currentColor;opacity:.25}
+  .sig i:nth-child(1){height:6px}.sig i:nth-child(2){height:12px}.sig i:nth-child(3){height:18px}.sig i.on{opacity:1}
+  .lock{font-size:15px;opacity:.8}
+  #sp.msg{opacity:1;color:#ffd60a}
+  .ring.sm{display:inline-block;width:16px;height:16px;border-radius:50%;border:2px solid #ffffff30;border-top-color:currentColor;animation:r 1s linear infinite}
   .bar{width:220px;height:8px;border-radius:5px;background:#ffffff30;overflow:hidden}
   .row.on .bar{background:#00000028}
   .bar i{display:block;height:100%;background:currentColor;border-radius:5px}
@@ -242,6 +249,7 @@ function firePower(){const t=all.find(a=>a.name===POWER[psel][1]);ok();api.launc
 // ---- settings ----
 let stack=[],srow=0,grab=false,resetArm=false,audio={vol:1,muted:false,sinks:[]},netName='';
 const bar=v=>`<span class=bar><i style="width:${Math.round(v*100)}%"></i></span>`;
+const esc=t=>String(t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const pill=t=>`<span class=pill>${t}</span>`;
 const onoff=v=>pill(v?'On':'Off');
 function screenRoot(){return {title:'Settings',desc:'Customize your console.',rows:[
@@ -260,7 +268,8 @@ function screenRoot(){return {title:'Settings',desc:'Customize your console.',ro
   {l:'Temperature unit',v:()=>pill(S.fahrenheit?'°F':'°C'),enter:()=>{S.fahrenheit=!S.fahrenheit;save();temps();},hint:'Unit for the CPU/GPU temperatures in the top bar.'},
   {l:'Cursor speed',v:()=>bar((S.mouseSpeed-300)/1700)+pill(S.mouseSpeed),
     adj:d=>{S.mouseSpeed=Math.max(300,Math.min(2000,S.mouseSpeed+d*100));save();tick();},hint:'Right-stick mouse speed for apps that need a pointer.'},
-  {l:'Network',v:()=>pill(netName||'—'),info:true,hint:'Current connection.'},
+  {l:'Wi-Fi',v:()=>pill(netName||'—'),enter:()=>push('wifi'),hint:'Choose a network and connect.'},
+  {l:'Bluetooth',v:()=>pill(btSummary()),enter:()=>push('bt'),hint:'Pair controllers, headsets and remotes.'},
   {l:'Software update',v:()=>pill(updLabel()),enter:()=>updAction(),info:true,hint:updHint()},
   {l:'Install updates automatically',v:()=>onoff(S.autoUpdate),enter:()=>{S.autoUpdate=!S.autoUpdate;save();},
     hint:'Installs new versions while you are on the home screen, then restarts the launcher.'},
@@ -271,29 +280,103 @@ function screenApps(){const m=managed();return {title:'Apps',desc:'',x:true,rows
   l:a.name,off:S.hidden.includes(a.name),app:a.name,v:()=>pill(S.hidden.includes(a.name)?'Hidden':'Shown'),
   enter:()=>{const i=S.hidden.indexOf(a.name);if(i>=0)S.hidden.splice(i,1);else S.hidden.push(a.name);save();},
   hint:'A shows or hides it. X picks it up — then ▲▼ to reorder.'}))};}
-function cur(){const t=stack[stack.length-1];return t==='apps'?screenApps():screenRoot();}
-function push(n){stack.push(n);srow=0;grab=false;drawSettings();ok();}
+// ---- Wi-Fi + Bluetooth ----
+let W={available:true,on:true,networks:[],loading:true},B={available:true,on:false,devices:[]},cbusy='',cmsg='',arm='',pwSsid='',pwVal='',pwShow=false,poll=0;
+const bars=s=>`<span class=sig>${[20,45,70].map(t=>`<i class="${s>=t?'on':''}"></i>`).join('')}</span>`;
+const BT_ICON={'input-gaming':'🎮','audio-headset':'🎧','audio-headphones':'🎧','audio-card':'🔊','input-keyboard':'⌨','input-mouse':'🖱','phone':'📱'};
+const isAddr=n=>/^([0-9A-F]{2}[-:]){5}[0-9A-F]{2}$/i.test(n);
+function btSummary(){if(!B.available)return 'Unavailable';if(!B.on)return 'Off';const c=B.devices.filter(d=>d.connected).length;return c?c+' connected':'On';}
+async function loadWifi(rescan){W=await api.conn('wifiState',rescan)||W;if(settingsOpen)drawSettings();}
+async function loadBt(){B=await api.conn('btState')||B;if(settingsOpen)drawSettings();}
+function say(m){cmsg=m;drawSettings();setTimeout(()=>{if(cmsg===m){cmsg='';if(settingsOpen)drawSettings();}},6000);}
+async function wifiJoin(n,password){
+  cbusy=n.ssid;drawSettings();const r=await api.conn('wifiConnect',n.ssid,password);cbusy='';
+  if(r&&r.ok){say(`Connected to ${n.ssid}.`);net();if(stack[stack.length-1]==='pw')popScreen();}
+  else{say(`Could not connect: ${(r&&r.error)||'unknown error'}`);if(password)pwVal='';}
+  loadWifi();
+}
+function screenWifi(){
+  const rows=[{l:'Wi-Fi',v:()=>W.available?onoff(W.on):pill('No adapter'),enter:async()=>{if(!W.available)return;await api.conn('wifiRadio',!W.on);W.on=!W.on;W.networks=[];drawSettings();setTimeout(loadWifi,1500);},hint:'Turn wireless networking on or off.'}];
+  if(W.on){
+    if(W.loading&&!W.networks.length)rows.push({l:'Searching…',info:true,v:()=>'',hint:'Looking for networks.'});
+    for(const n of W.networks){const id='w:'+n.ssid;
+      rows.push({l:arm===id?'Press A again to disconnect':n.ssid,
+        v:()=>(cbusy===n.ssid?pill('Connecting…'):n.connected?pill('Connected'):n.saved?pill('Saved'):'')+(n.secure?'<span class=lock>🔒</span>':'')+bars(n.signal),
+        enter:()=>{if(cbusy)return;if(n.connected){if(arm!==id){arm=id;return;}arm='';api.conn('wifiDisconnect').then(()=>{net();loadWifi();});return;}
+          if(n.secure&&!n.saved){pwSsid=n.ssid;pwVal='';pwShow=false;push('pw');return;}wifiJoin(n);},
+        x:n.saved?async()=>{await api.conn('wifiForget',n.ssid);say(`Forgot ${n.ssid}.`);loadWifi();}:null,
+        hint:n.connected?'A disconnects. X forgets this network.':n.saved?'A connects. X forgets this network.':n.secure?'A asks for the password.':'Open network: A connects.'});}
+    rows.push({l:'Search again',v:()=>'',enter:()=>{W.loading=true;loadWifi(true);},hint:'Scan for networks again.'});
+  }
+  return {title:'Wi-Fi',desc:'',rows};
+}
+function screenPw(){const go=()=>{if(pwVal)wifiJoin({ssid:pwSsid},pwVal);};return {title:pwSsid,desc:'',rows:[
+  {l:'Password',input:true,enter:go,hint:cbusy?'Connecting…':'Type it with the on-screen keyboard (Select), then press Start.'},
+  {l:'Show password',v:()=>onoff(pwShow),enter:()=>{pwShow=!pwShow;},hint:'Show the characters as you type.'},
+  {l:'Connect',v:()=>cbusy?pill('Connecting…'):'',enter:go,hint:'Join '+pwSsid+'.'}]};}
+async function btToggle(d){
+  cbusy=d.mac;drawSettings();
+  if(d.connected)await api.conn('btDisconnect',d.mac);else{const r=await api.conn('btConnect',d.mac);if(!r.ok)say(`Could not connect to ${d.name}. Is it switched on?`);}
+  cbusy='';loadBt();
+}
+function screenBt(){
+  const rows=[{l:'Bluetooth',v:()=>B.available?onoff(B.on):pill('No adapter'),enter:async()=>{if(!B.available)return;await api.conn('btPower',!B.on);loadBt();},hint:'Turn Bluetooth on or off.'}];
+  if(B.on){
+    rows.push({l:'Pair a new device',v:()=>'',enter:()=>push('btscan'),hint:'Controllers, headsets, keyboards and remotes.'});
+    for(const d of B.devices.filter(d=>d.paired)){const id='b:'+d.mac;
+      rows.push({l:arm===id?'Press X again to remove':`${BT_ICON[d.icon]?BT_ICON[d.icon]+'  ':''}${d.name}`,
+        v:()=>pill(cbusy===d.mac?(d.connected?'Disconnecting…':'Connecting…'):d.connected?'Connected':'Not connected'),
+        enter:()=>{if(!cbusy)btToggle(d);},x:()=>{if(arm!==id){arm=id;return;}arm='';api.conn('btRemove',d.mac).then(()=>{say(`Removed ${d.name}.`);loadBt();});},
+        hint:(d.connected?'A disconnects.':'A connects.')+' X removes it.'});}
+  }
+  return {title:'Bluetooth',desc:'',rows};
+}
+function screenBtScan(){
+  const found=B.devices.filter(d=>!d.paired&&!isAddr(d.name));
+  const rows=[{l:cbusy?'Pairing…':'Searching…',info:true,v:()=>'<span class="ring sm"></span>',hint:'Put your device in pairing mode. On an Xbox pad hold the pair button on top; on a DualSense hold Create + PS.'}];
+  for(const d of found)rows.push({l:`${BT_ICON[d.icon]?BT_ICON[d.icon]+'  ':''}${d.name}`,v:()=>cbusy===d.mac?pill('Pairing…'):'',
+    enter:async()=>{if(cbusy)return;cbusy=d.mac;drawSettings();const r=await api.conn('btPair',d.mac);cbusy='';
+      if(r.ok){say(`${d.name} is paired${r.connected?' and connected':''}.`);popScreen();}else say(r.error);loadBt();},hint:'A pairs with '+d.name+'.'});
+  return {title:'Pair a device',desc:'',rows};
+}
+function enterScreen(n){clearInterval(poll);arm='';
+  if(n==='wifi'){W.loading=true;loadWifi();poll=setInterval(()=>loadWifi(),10000);}
+  if(n==='bt'){loadBt();poll=setInterval(loadBt,5000);}
+  if(n==='btscan'){api.conn('btScan',true);loadBt();poll=setInterval(loadBt,2000);}
+  if(n==='pw')setTimeout(()=>api.openKeyboard(true),150);}
+function leaveScreen(n){clearInterval(poll);arm='';
+  if(n==='btscan')api.conn('btScan',false);if(n==='pw'){api.openKeyboard(false);pwVal='';}
+  const t=stack[stack.length-1];if(t&&t!==n)enterScreen(t);}
+function popScreen(){const n=stack.pop();srow=0;leaveScreen(n);drawSettings();back();}
+const SCREENS={apps:()=>screenApps(),wifi:screenWifi,pw:screenPw,bt:screenBt,btscan:screenBtScan};
+function cur(){const t=stack[stack.length-1];return (SCREENS[t]||screenRoot)();}
+function push(n){stack.push(n);srow=0;grab=false;enterScreen(n);drawSettings();ok();}
 function flipDir(){S.horizontal=!S.horizontal;document.body.classList.toggle('horiz',S.horizontal);save();tick();setTimeout(render,30);}
 function flipLoop(){S.loop=!S.loop;save();tick();render();}
 function cycleSink(d){const s=audio.sinks;if(s.length<2)return;let i=s.findIndex(x=>x.def);i=(i+d+s.length)%s.length;
   s.forEach((x,k)=>x.def=k===i);api.setSink(s[i].id);tick();}
 function drawSettings(){
-  const sc=cur();sh.textContent=sc.title;sp.textContent=(sc.rows[srow]||{}).hint||sc.desc||'';xkey.style.display=sc.x?'block':'none';
+  const sc=cur();srow=Math.min(srow,Math.max(0,sc.rows.length-1));const R=sc.rows[srow]||{};
+  sh.textContent=sc.title;sp.textContent=cmsg||R.hint||sc.desc||'';sp.classList.toggle('msg',!!cmsg);
+  xkey.style.display=sc.x||R.x?'block':'none';xkey.lastChild.textContent=sc.x?'Pick up & reorder':'Forget / remove';
   sbody.innerHTML='';
   sc.rows.forEach((r,i)=>{const d=document.createElement('div');
     d.className='row'+(i===srow?' on':'')+(grab&&i===srow?' grab':'')+(r.off?' off':'');
-    d.innerHTML=`<span>${grab&&i===srow?'≡ ':''}${r.l}</span><span class=v>${r.v?r.v():''}</span>`;
+    if(r.input){d.classList.add('in');d.innerHTML=`<span>${r.l}</span><input id=pwin type=${pwShow?'text':'password'} autocomplete=off spellcheck=false>`;
+      const inp=d.querySelector('input');inp.value=pwVal;inp.oninput=()=>{pwVal=inp.value;};}
+    else d.innerHTML=`<span>${grab&&i===srow?'≡ ':''}${esc(r.l)}</span><span class=v>${r.v?r.v():''}</span>`;
     d.onclick=()=>{srow=i;if(r.enter)r.enter();drawSettings();};sbody.appendChild(d);});
   const on=sbody.children[srow];if(on)on.scrollIntoView({block:'center'});
+  const inp=document.getElementById('pwin');if(inp){if(R.input){inp.focus();inp.setSelectionRange(pwVal.length,pwVal.length);}else inp.blur();}
 }
 async function openSettings(){
   settingsOpen=true;stack=['root'];srow=0;grab=false;resetArm=false;settings.classList.add('on');ok();
-  audio=await api.audio().catch(()=>audio);netName=await api.status();drawSettings();
+  audio=await api.audio().catch(()=>audio);netName=await api.status();drawSettings();loadBt();
 }
-function closeSettings(){settingsOpen=false;settings.classList.remove('on');back();build('Settings');save();}
+function closeSettings(){while(stack.length>1)leaveScreen(stack.pop());settingsOpen=false;settings.classList.remove('on');back();build('Settings');save();}
 function settingsKey(e){
   const sc=cur(),n=sc.rows.length;
-  if(e.key==='Escape'){if(grab){grab=false;drawSettings();return;}resetArm=false;if(stack.length>1){stack.pop();srow=0;drawSettings();back();}else closeSettings();return;}
+  if(e.key==='Escape'){if(grab){grab=false;drawSettings();return;}resetArm=false;if(stack.length>1)popScreen();else closeSettings();return;}
   if(e.key==='ArrowDown'){if(grab&&sc.x){const m=managed().map(a=>a.name);if(srow<n-1){[m[srow],m[srow+1]]=[m[srow+1],m[srow]];S.order=m;save();srow++;tick();}}
     else{srow=Math.min(n-1,srow+1);resetArm=false;tick();}drawSettings();return;}
   if(e.key==='ArrowUp'){if(grab&&sc.x){const m=managed().map(a=>a.name);if(srow>0){[m[srow],m[srow-1]]=[m[srow-1],m[srow]];S.order=m;save();srow--;tick();}}
@@ -301,6 +384,7 @@ function settingsKey(e){
   const r=sc.rows[srow];if(!r)return;
   if(e.key==='ArrowLeft'||e.key==='ArrowRight'){const d=e.key==='ArrowRight'?1:-1;if(r.adj){r.adj(d);drawSettings();}return;}
   if(e.key===' '&&sc.x){grab=!grab;tick();drawSettings();return;}
+  if(e.key===' '&&r.x){r.x();tick();drawSettings();return;}
   if(e.key==='Enter'){if(grab){grab=false;drawSettings();return;}if(r.enter){r.enter();if(!r.info)ok();drawSettings();}}
 }
 // ---- updates ----
@@ -330,7 +414,10 @@ api.onUpdate(showUpd);api.update().then(showUpd);
   build(S.last);
 })();
 addEventListener('keydown',e=>{
-  if(settingsOpen){e.preventDefault();settingsKey(e);return;}
+  if(settingsOpen){
+    // typing into the password field: let the browser handle everything but navigation
+    if(document.activeElement&&document.activeElement.id==='pwin'&&!['ArrowUp','ArrowDown','Enter','Escape'].includes(e.key))return;
+    e.preventDefault();settingsKey(e);return;}
   if(powerOpen){
     if(e.key==='ArrowDown'||e.key==='ArrowRight'){psel=(psel+1)%POWER.length;drawPower();tick();}
     else if(e.key==='ArrowUp'||e.key==='ArrowLeft'){psel=(psel+POWER.length-1)%POWER.length;drawPower();tick();}

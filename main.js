@@ -18,6 +18,7 @@ function installed(cmd) {
 }
 const run = (cmd, args) => new Promise(res => execFile(cmd, args, { timeout: 3000 }, (e, out) => res(e ? '' : String(out))));
 const updater = require('./updater');
+const conn = require('./platform/linux/connectivity');
 const SOCK = path.join(process.env.XDG_RUNTIME_DIR || '/tmp', 'console-launcher.sock');
 
 function fit() {
@@ -260,6 +261,10 @@ async function installUpdate() {
   // Under the session supervisor, exit code 75 means "start me again"; otherwise relaunch ourselves.
   setTimeout(() => { if (!SUPERVISED) app.relaunch(); app.exit(SUPERVISED ? 75 : 0); }, 1500);
 }
+// Wi-Fi + Bluetooth for Settings: one channel, function name + args.
+const CONN = new Set(['wifiState', 'wifiConnect', 'wifiDisconnect', 'wifiForget', 'wifiRadio',
+  'btState', 'btPower', 'btScan', 'btPair', 'btConnect', 'btDisconnect', 'btRemove']);
+ipcMain.handle('conn', async (_e, fn, ...args) => CONN.has(fn) ? conn[fn](...args) : null);
 ipcMain.handle('env', () => ({ session: SESSION, platform: process.platform }));
 ipcMain.handle('running', () => running());
 ipcMain.handle('close-running', () => closeRunning());
@@ -367,5 +372,5 @@ function launchApp(i) {
   });
   child.unref();
 }
-app.on('will-quit', () => { svc?.kill(); try { fs.unlinkSync(SOCK); } catch {} });
+app.on('will-quit', () => { conn.stop(); svc?.kill(); try { fs.unlinkSync(SOCK); } catch {} });
 app.on('window-all-closed', () => app.quit());
