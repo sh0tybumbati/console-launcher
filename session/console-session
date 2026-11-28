@@ -1,0 +1,5 @@
+#!/bin/sh
+# Entry point of the "Console" login session: labwc with the console config, launcher on top.
+CONSOLE_DIR="$(dirname "$(dirname "$(readlink -f "$0")")")"
+export CONSOLE_DIR CONSOLE_SESSION=1
+exec labwc -C "$CONSOLE_DIR/session/labwc" "$@"

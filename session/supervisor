@@ -1,0 +1,25 @@
+#!/bin/sh
+# Keeps the launcher running for the whole session.
+#   exit 0  -> the user chose Sign out: end the session
+#   exit 75 -> restart requested (e.g. after an update)
+#   other   -> crash: restart, but give up after 5 crashes in a minute
+LOG="${XDG_STATE_HOME:-$HOME/.local/state}/console-launcher"; mkdir -p "$LOG"
+export CONSOLE_SUPERVISED=1
+crashes=0; window=$(date +%s)
+# LABWC_PID is set by labwc for its children: stop as soon as our compositor is gone.
+alive() { [ -z "$LABWC_PID" ] || kill -0 "$LABWC_PID" 2>/dev/null; }
+while alive; do
+  "$CONSOLE_DIR/run.sh" >>"$LOG/launcher.log" 2>&1
+  code=$?
+  [ "$code" -eq 0 ] && break
+  alive || exit 0
+  if [ "$code" -ne 75 ]; then
+    now=$(date +%s)
+    [ $((now - window)) -gt 60 ] && { crashes=0; window=$now; }
+    crashes=$((crashes + 1))
+    echo "$(date '+%F %T') launcher exited with $code (crash $crashes)" >>"$LOG/launcher.log"
+    [ "$crashes" -ge 5 ] && { break; }
+    sleep 1
+  fi
+done
+labwc --exit

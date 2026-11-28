@@ -4,8 +4,11 @@ const { screen } = require('electron');
 const { spawn, execFile } = require('child_process');
 const fs = require('fs'), path = require('path'), os = require('os');
 
-const apps = JSON.parse(fs.readFileSync(path.join(__dirname, 'apps.json'), 'utf8'));
+const apps = JSON.parse(fs.readFileSync(process.env.CONSOLE_APPS || path.join(__dirname, 'apps.json'), 'utf8'));
 let win, view = null, current = null, svc = null;
+// In the Console session (labwc) apps keep running behind Home; elsewhere Home closes them.
+const SESSION = !!process.env.CONSOLE_SESSION, SUPERVISED = !!process.env.CONSOLE_SUPERVISED;
+let fg = 'home', viewApp = null;   // fg: what is on screen: 'home' | 'view' | 'ext'
 const SETTINGS = path.join(os.homedir(), '.config', 'console-launcher', 'settings.json');
 const readSettings = () => { try { return JSON.parse(fs.readFileSync(SETTINGS, 'utf8')); } catch { return {}; } };
 // First launch option that is actually installed (apps.json may give several as "cmds").
@@ -19,26 +22,69 @@ const SOCK = path.join(process.env.XDG_RUNTIME_DIR || '/tmp', 'console-launcher.
 
 function fit() { if (view && win) { const [w, h] = win.getContentSize(); view.setBounds({ x: 0, y: 0, width: w, height: h }); } }
 
-function goHome() {
-  if (!view) return;
+// What is running in the background, for the shelf ("Resume" / "Y Close").
+function running() {
+  const a = view ? viewApp : current ? current.app : null;
+  return a ? { idx: apps.indexOf(a), name: a.name } : null;
+}
+const sendRunning = () => { if (win && !win.isDestroyed()) win.webContents.send('running', running()); };
+
+// Bring the launcher forward. Wayland gives clients no way to raise themselves, so in the
+// session the controller service presses F13, which labwc's rc.xml binds to focus+raise it.
+function raiseLauncher() {
+  if (SESSION) {
+    if (svc && svc.exitCode === null) { try { svc.stdin.write('key home\n'); } catch {} }
+    else spawn('wtype', ['-k', 'F13'], { stdio: 'ignore' }).on('error', () => {});   // no controller service
+  }
+  else { if (win.isMinimized()) win.restore(); win.show(); win.focus(); }   // labwc does it all in the session
+}
+
+function hideView() {
+  if (!view || fg !== 'view') return;
   win.contentView.removeChildView(view);
+  view.webContents.executeJavaScript("document.querySelectorAll('video,audio').forEach(m=>m.pause())").catch(() => {});
+  fg = 'home'; win.webContents.focus(); sendRunning();
+}
+function closeView() {
+  if (!view) return;
+  if (fg === 'view') win.contentView.removeChildView(view);
   view.webContents.close();
-  view = null;
-  win.webContents.focus();
+  view = null; viewApp = null;
+  if (fg === 'view') fg = 'home';
+  win.webContents.focus(); sendRunning();
+}
+const goHome = () => SESSION ? hideView() : closeView();
+
+function closeExternal() {
+  if (!current) return;
+  const c = current; current = null;
+  if (c.app.stop) spawn(c.app.stop[0], c.app.stop.slice(1), { stdio: 'ignore', detached: true }).unref();
+  else if (c.pid) { try { process.kill(-c.pid, 'SIGTERM'); } catch {} }
+  if (fg === 'ext') fg = 'home';
+  sendRunning();
+}
+const closeRunning = () => { closeView(); closeExternal(); };
+
+function resume() {
+  if (view && fg !== 'view') {
+    win.contentView.addChildView(view); fit(); fg = 'view'; view.webContents.focus(); padMode(true);
+  } else if (current && fg !== 'ext') {
+    fg = 'ext'; padMode(!current.app.nopad);
+    win.minimize();        // the app is the next window down; labwc focuses it
+  }
 }
 
 // Guide button from guide-service.py: leave whatever is running, show the launcher.
 function padMode(on) { try { svc?.stdin.write(on ? 'mode on\n' : 'mode off\n'); } catch {} }
 
+// Guide: from an app, go home (app keeps running in the session); from home, back to the app.
 function guidePressed() {
+  if (fg === 'home' && SESSION && (view || current)) return resume();
   padMode(true);
-  if (view) return goHome();
-  if (current) {
-    const c = current; current = null;
-    if (c.app.stop) spawn(c.app.stop[0], c.app.stop.slice(1), { stdio: 'ignore', detached: true }).unref();
-    else if (c.pid) { try { process.kill(-c.pid, 'SIGTERM'); } catch {} }
-  }
-  win.show(); win.focus();
+  if (fg === 'view') return goHome();
+  if (current && !SESSION) closeExternal();
+  fg = 'home';
+  raiseLauncher(); sendRunning();
 }
 
 // ---- volume indicator ----
@@ -64,10 +110,10 @@ async function showVolume() {
   if (!current) { win.webContents.executeJavaScript(hudJS(pct, muted, 36)).catch(() => {}); return; }
   // external app on screen: small always-on-top overlay window (best effort under Wayland)
   if (!hudWin || hudWin.isDestroyed()) {
-    hudWin = new BrowserWindow({ width: 520, height: 90, frame: false, transparent: true, alwaysOnTop: true, focusable: false,
+    hudWin = new BrowserWindow({ title: 'Console Overlay Volume', width: 520, height: 90, frame: false, transparent: true, alwaysOnTop: true, focusable: false,
       skipTaskbar: true, show: false, hasShadow: false, resizable: false, webPreferences: { sandbox: true } });
     hudWin.setIgnoreMouseEvents(true);
-    await hudWin.loadURL('data:text/html,<body style="margin:0;background:transparent;overflow:hidden">');
+    await hudWin.loadURL('data:text/html,<title>Console Overlay Volume</title><body style="margin:0;background:transparent;overflow:hidden">');
   }
   try { const { width } = screen.getPrimaryDisplay().bounds; hudWin.setPosition(Math.round((width - 520) / 2), 30); } catch {}
   hudWin.setAlwaysOnTop(true, 'screen-saver');
@@ -79,6 +125,7 @@ async function showVolume() {
 function startGuideService() {
   try { fs.unlinkSync(SOCK); } catch {}
   net.createServer(c => c.on('data', d => { const t = String(d); if (t.includes('home')) guidePressed(); else if (t.includes('vol')) showVolume(); })).listen(SOCK);
+  if (process.env.CONSOLE_NO_PAD) return;
   svc = spawn('python3', ['-I', path.join(__dirname, 'guide-service.py')], { stdio: ['pipe', 'inherit', 'inherit'] });
   svc.stdin.on('error', () => {});
   const sp = readSettings().mouseSpeed; if (sp) svc.stdin.write(`speed ${sp | 0}\n`);
@@ -100,6 +147,7 @@ function fullscreenWhenReady(wmClass, tries = 60) {
 
 function openEmbedded(a) {
   if (view) return;
+  viewApp = a; fg = 'view';
   view = new WebContentsView({ webPreferences: {
     partition: 'persist:' + a.partition,
     preload: path.join(__dirname, 'view-preload.js'),
@@ -115,6 +163,7 @@ function openEmbedded(a) {
   });
   wc.loadURL(a.url);
   wc.focus();
+  sendRunning();
 }
 
 app.whenReady().then(() => {
@@ -123,6 +172,7 @@ app.whenReady().then(() => {
   win.setMenuBarVisibility(false);
   win.on('resize', fit);
   win.loadFile(path.join(__dirname, 'index.html'));
+  if (process.env.CONSOLE_DEBUG) win.webContents.on('console-message', (e) => console.log('[ui]', e.message));
   startGuideService();
   startUpdates();
 });
@@ -139,8 +189,14 @@ function startUpdates() {
   setInterval(tick, UPDATE_EVERY);
 }
 async function installUpdate() {
-  if (await updater.apply()) setTimeout(() => { app.relaunch(); app.exit(0); }, 1500);
+  if (!(await updater.apply())) return;
+  closeRunning();
+  // Under the session supervisor, exit code 75 means "start me again"; otherwise relaunch ourselves.
+  setTimeout(() => { if (!SUPERVISED) app.relaunch(); app.exit(SUPERVISED ? 75 : 0); }, 1500);
 }
+ipcMain.handle('env', () => ({ session: SESSION, platform: process.platform }));
+ipcMain.handle('running', () => running());
+ipcMain.handle('close-running', () => closeRunning());
 ipcMain.handle('update:get', () => updater.get());
 ipcMain.handle('update:check', () => updater.check());
 ipcMain.handle('update:install', () => installUpdate());
@@ -217,7 +273,11 @@ function installThenLaunch(i) {
 ipcMain.handle('launch', (_e, i) => launchApp(i));
 function launchApp(i) {
   const a = apps[i];
-  if (a.quit) return app.quit();
+  if (a.quit) { closeRunning(); return app.quit(); }
+  if (a.system) closeRunning();
+  const r = running();
+  if (r && r.idx === i) return resume();
+  if (r && !a.power && !a.settings) closeRunning();     // one app at a time, like a console
   if (a.url && a.embed !== false) return openEmbedded(a);
   const pick = a.cmds ? a.cmds.find(installed) : null;
   if (a.cmds && !pick) {
@@ -229,11 +289,16 @@ function launchApp(i) {
       '--password-store=basic', '--no-first-run', '--disable-session-crashed-bubble'])
     .map(s => s.replace('%HOME%', os.homedir()).replace('%APP%', __dirname));
   const child = spawn(cmd[0], cmd.slice(1), { stdio: 'ignore', detached: true });
-  current = { app: a, pid: child.pid };
+  current = { app: a, pid: child.pid }; fg = 'ext'; sendRunning();
   padMode(!a.nopad);   // apps with their own controller support (Steam) get the raw pad
-  if (a.fullscreen) fullscreenWhenReady(a.fullscreen);
+  if (a.fullscreen && !SESSION) fullscreenWhenReady(a.fullscreen);   // labwc maximizes everything itself
   child.on('error', () => win.webContents.send('error', `Could not start ${a.name} (is "${cmd[0]}" installed?)`));
-  child.on('exit', () => { if (!a.stop && current && current.pid === child.pid) current = null; if (win) { win.show(); win.focus(); } });
+  child.on('exit', () => {
+    if (a.stop || !current || current.pid !== child.pid) return;   // Steam's launcher pid exits early
+    const wasFg = fg === 'ext';
+    current = null; if (wasFg) fg = 'home'; padMode(true); sendRunning();
+    if (win && wasFg) raiseLauncher();
+  });
   child.unref();
 }
 app.on('will-quit', () => { svc?.kill(); try { fs.unlinkSync(SOCK); } catch {} });

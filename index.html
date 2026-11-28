@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Launcher</title>
+<!doctype html><meta charset="utf-8"><title>Console</title>
 <style>
   :root{--S:44vh;--g:#444}
   *{box-sizing:border-box;-webkit-user-select:none}
@@ -61,6 +61,12 @@
   .band{position:absolute;left:0;right:0;height:46px;display:flex;align-items:center;justify-content:center;
     font:700 16px Georgia,serif;letter-spacing:.22em;text-transform:uppercase;background:#0000003d;transition:opacity .3s}
   .band.t{top:0}.band.b{bottom:0}
+  .live{position:absolute;top:14px;right:14px;z-index:3;display:none;align-items:center;gap:8px;padding:6px 14px;border-radius:20px;
+    background:#000a;color:#fff;font:700 13px system-ui,sans-serif;letter-spacing:.14em;text-transform:uppercase}
+  .live:before{content:'';width:8px;height:8px;border-radius:50%;background:#4ade80;box-shadow:0 0 10px #4ade80}
+  .sleeve.run .live{display:flex}
+  #info .btn.close{margin-left:12px;background:transparent}
+  #info .btn.close{display:none}body.selrun #info .btn.close{display:inline-flex}
   .sleeve:not(.sel) .mark,.sleeve:not(.sel) .meta,.sleeve:not(.sel) .corner{opacity:0}
   .sleeve.above .band.b,.sleeve.below .band.t,.sel .band{opacity:0}
   .vinyl{position:absolute;top:3%;left:3%;width:94%;height:94%;border-radius:50%;z-index:-1;
@@ -143,7 +149,7 @@
 <div id="glow"></div><div id="vig"></div><div id="grain"></div>
 <div id="top"><div id="brand">Console</div><div id="right"><div id="upd">Update available</div><div id="temps"></div><div id="net"></div><div id="date"></div><div id="clock"></div></div></div>
 <div id="info"><div class="kicker" id="kick"></div><h1 id="ititle"></h1><p id="itag"></p>
-  <span class="btn"><b>A</b><span id="verb">Open</span></span></div>
+  <span class="btn"><b>A</b><span id="verb">Open</span></span><span class="btn close"><b>Y</b><span>Close</span></span></div>
 <div id="stage"></div><div id="ticks"></div>
 <div id="hint"><span><b>▲▼</b> Browse</span><span><b>A</b> Select</span><span><b>B</b> Back</span><span><b>⌂</b> Home (inside apps)</span></div>
 <div id="settings"><div id="sside"><div class="k">Settings</div><h2 id="sh">Settings</h2><p id="sp"></p>
@@ -181,7 +187,14 @@ function render(first){
   S.last=A.name;
 }
 function fillInfo(A){kick.textContent=`Side ${String.fromCharCode(65+Math.floor(sel/9))} · ${String(sel+1).padStart(2,'0')} / ${String(apps.length).padStart(2,'0')}`;
-  ititle.textContent=A.name;itag.textContent=A.tag||'';verb.textContent=(A.power||A.settings)?'Open menu':'Open';}
+  const r=RUN&&RUN.idx===A.idx;document.body.classList.toggle('selrun',r);
+  ititle.textContent=A.name;itag.textContent=A.tag||'';verb.textContent=(A.power||A.settings)?'Open menu':r?'Resume':'Open';}
+// ---- the app running in the background (Console session keeps apps alive behind Home) ----
+let RUN=null,ENV={session:false};
+function showRunning(r){RUN=r;els.forEach((el,i)=>el.classList.toggle('run',!!RUN&&apps[i]&&apps[i].idx===RUN.idx));
+  if(apps[sel])fillInfo(apps[sel]);if(!RUN){clearTimeout(busyTimer);launchEl.classList.remove('on');busy=false;}}
+api.onRunning(showRunning);
+function closeSel(){const A=apps[sel];if(RUN&&A&&RUN.idx===A.idx){back();api.closeRunning();}}
 function go(d){const c=apps.length;let n;
   if(S.loop&&Math.abs(d)<c)n=(sel+d+c)%c;else n=Math.max(0,Math.min(c-1,sel+d));
   if(n!==sel){sel=n;tick();render();}}
@@ -190,6 +203,7 @@ function launch(){
   if(busy)return;const A=apps[sel];
   if(A.power){openPower();return;}
   if(A.settings){openSettings();return;}
+  if(RUN&&RUN.idx===A.idx){ok();api.launch(A.idx);return;}     // resume, no splash
   save();ok();busy=true;lname.textContent=`Opening ${A.name}`;launchEl.classList.add('on');
   api.launch(A.idx);
   clearTimeout(busyTimer);busyTimer=setTimeout(()=>{launchEl.classList.remove('on');busy=false;},4500);
@@ -206,7 +220,7 @@ function build(keepName){
   apps.forEach((a,i)=>{
     const s=document.createElement('div');s.className='sleeve';s.style.setProperty('--c1',a.c1);s.style.setProperty('--c2',a.c2);
     const mk=a.mark||a.name;
-    s.innerHTML=`<div class=vinyl><i>${a.name[0]}</i></div><div class=art><div class=sheen></div>
+    s.innerHTML=`<div class=vinyl><i>${a.name[0]}</i></div><div class=art><div class=sheen></div><div class=live>Running</div>
       <div class=corner>Stereo · 33⅓</div><div class="band t">${a.name}</div>
       <div class="mark st-${a.style||'bold'}" style="font-size:${fit({mark:mk})}">${mk}</div>
       <div class=meta><span>${a.tag||''}</span><span>${String(i+1).padStart(2,'0')}</span></div><div class="band b">${a.name}</div></div>`;
@@ -215,11 +229,11 @@ function build(keepName){
   });
   const i=apps.findIndex(a=>a.name===keepName);sel=i>=0?i:Math.min(sel,apps.length-1);
   document.body.classList.toggle('nospin',!S.spin);document.body.classList.toggle('noglow',!S.glow);document.body.classList.toggle('horiz',!!S.horizontal);
-  render(true);
+  render(true);showRunning(RUN);
 }
 const save=()=>api.saveSettings(S);
 // ---- power menu ----
-const POWER=[['Restart','Reboot'],['Shut down','Shut Down'],['Exit to desktop','Exit to Desktop']];
+let POWER=[['Restart','Reboot'],['Shut down','Shut Down'],['Exit to desktop','Exit to Desktop']];
 function drawPower(){popts.innerHTML='';POWER.forEach((p,i)=>{const d=document.createElement('div');d.className='opt'+(i===psel?' on':'');d.textContent=p[0];
   d.onclick=()=>{psel=i;firePower();};popts.appendChild(d);});}
 function openPower(){powerOpen=true;psel=0;drawPower();power.classList.add('on');ok();}
@@ -311,6 +325,8 @@ api.onUpdate(showUpd);api.update().then(showUpd);
 (async()=>{
   S={...DEF,...(await api.getSettings())};S.hidden=S.hidden||[];S.order=S.order||[];
   all=(await api.apps()).map((a,i)=>({...a,idx:i}));
+  ENV=await api.env();if(ENV.session)POWER[2][0]='Sign out';
+  RUN=await api.running();
   build(S.last);
 })();
 addEventListener('keydown',e=>{
@@ -321,7 +337,7 @@ addEventListener('keydown',e=>{
     else if(e.key==='Enter'||e.key===' ')firePower();else if(e.key==='Escape')closePower();
     return;}
   if(e.key==='ArrowDown'||e.key==='ArrowRight')go(1);else if(e.key==='ArrowUp'||e.key==='ArrowLeft')go(-1);
-  else if(e.key==='Enter'||e.key===' ')launch();else if(e.key==='Home')go(-99);else if(e.key==='End')go(99);});
+  else if(e.key==='Enter'||e.key===' ')launch();else if(e.key==='f'||e.key==='F')closeSel();else if(e.key==='Home')go(-99);else if(e.key==='End')go(99);});
 let wl=0;addEventListener('wheel',e=>{const n=Date.now();if(!powerOpen&&!settingsOpen&&n-wl>140){go(e.deltaY>0?1:-1);wl=n;}});
 api.onBusy((t,on)=>{clearTimeout(busyTimer);if(on){lname.textContent=t;launchEl.classList.add('on');busy=true;}else{launchEl.classList.remove('on');busy=false;}});
 api.onError(m=>{clearTimeout(busyTimer);launchEl.classList.remove('on');busy=false;msg.textContent=m;setTimeout(()=>msg.textContent='',6000);});

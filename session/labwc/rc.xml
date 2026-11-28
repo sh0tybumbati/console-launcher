@@ -1,0 +1,56 @@
+<?xml version="1.0"?>
+<!-- Console DE: labwc as a borderless, single-screen shell around the launcher.
+     The launcher's window is app_id "console-launcher", title "Console";
+     overlays (volume, keyboard) are titled "Console Overlay*". -->
+<labwc_config>
+  <core>
+    <decoration>server</decoration>
+    <gap>0</gap>
+    <adaptiveSync>fullscreen</adaptiveSync>
+    <allowTearing>fullscreen</allowTearing>
+  </core>
+  <theme><cornerRadius>0</cornerRadius><keepBorder>no</keepBorder><dropShadows>no</dropShadows></theme>
+  <placement><policy>center</policy></placement>
+  <focus><followMouse>no</followMouse><raiseOnFocus>yes</raiseOnFocus></focus>
+  <windowSwitcher><osd show="no"/></windowSwitcher>
+  <desktops number="1"/>
+  <snapping><range inner="0" outer="0"/><topMaximize>no</topMaximize></snapping>
+
+  <keyboard>
+    <!-- No <default/>: none of the desktop shortcuts exist in the console session. -->
+    <!-- F13 = Home. The controller service presses it when the launcher must come forward. -->
+    <keybind key="F13">
+      <action name="ForEach">
+        <query identifier="console-launcher" title="Console"/>
+        <then><action name="Raise"/><action name="Focus"/></then>
+      </action>
+    </keybind>
+    <keybind key="W-Escape">
+      <action name="ForEach">
+        <query identifier="console-launcher" title="Console"/>
+        <then><action name="Raise"/><action name="Focus"/></then>
+      </action>
+    </keybind>
+    <!-- Escape hatch for a keyboard user if the launcher is gone: a terminal, or leave. -->
+    <keybind key="C-A-t"><action name="Execute" command="sh -c 'exec ${TERMINAL:-foot}'"/></keybind>
+    <keybind key="C-A-BackSpace"><action name="Exit"/></keybind>
+  </keyboard>
+
+  <mouse>
+    <!-- Only click-to-focus; no root menu, no window dragging. -->
+    <context name="Client">
+      <mousebind button="Left" action="Press"><action name="Focus"/><action name="Raise"/></mousebind>
+      <mousebind button="Right" action="Press"><action name="Focus"/><action name="Raise"/></mousebind>
+    </context>
+  </mouse>
+
+  <windowRules>
+    <windowRule identifier="*" serverDecoration="no"/>
+    <!-- Every ordinary app fills the screen; dialogs keep their own size. -->
+    <windowRule identifier="*" type="normal"><action name="Maximize"/></windowRule>
+    <windowRule identifier="console-launcher" title="Console Overlay*"
+                skipWindowSwitcher="yes" ignoreFocusRequest="yes">
+      <action name="ToggleAlwaysOnTop"/>
+    </windowRule>
+  </windowRules>
+</labwc_config>

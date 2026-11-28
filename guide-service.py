@@ -14,6 +14,7 @@ BTN_SELECT, BTN_START, BTN_MODE, BTN_R3 = 314, 315, 316, 318
 ABS_X, ABS_Y, ABS_Z, ABS_RZ, ABS_HAT0X, ABS_HAT0Y = 0, 1, 2, 5, 16, 17
 ABS_GAS, ABS_BRAKE, BTN_TL2, BTN_TR2 = 9, 10, 312, 313   # right / left trigger (analog axes and/or buttons)
 KEY_ESC, KEY_ENTER, KEY_SPACE, KEY_F = 1, 28, 57, 33
+KEY_F13 = 183   # bound to 'raise launcher' in session/labwc/rc.xml
 KEY_UP, KEY_LEFT, KEY_RIGHT, KEY_DOWN = 103, 105, 106, 108
 REL_X, REL_Y = 0, 1
 BTN_LEFT, BTN_RIGHT = 272, 273
@@ -40,7 +41,7 @@ class VDev:
     def sync(self): self.emit(EV_SYN, 0, 0)
 
 try:
-    kbd = VDev(VNAMES[0], [KEY_ESC, KEY_ENTER, KEY_SPACE, KEY_F, KEY_UP, KEY_LEFT, KEY_RIGHT, KEY_DOWN], [])
+    kbd = VDev(VNAMES[0], [KEY_ESC, KEY_ENTER, KEY_SPACE, KEY_F, KEY_UP, KEY_LEFT, KEY_RIGHT, KEY_DOWN, KEY_F13], [])
     mouse = VDev(VNAMES[1], [BTN_LEFT, BTN_RIGHT], [REL_X, REL_Y])
 except OSError as e:
     print('uinput unavailable, mapper disabled:', e, file=sys.stderr, flush=True)
@@ -190,6 +191,8 @@ while True:
                 line, inbuf = inbuf.split(b'\n', 1)
                 if line.strip() == b'mode off': mapping_on = False; release_all(); trig['lt'] = trig['rt'] = False
                 elif line.strip() == b'mode on': mapping_on = True
+                elif line.strip() == b'key home' and kbd:      # works even with mapping off (Steam)
+                    kbd.emit(EV_KEY, KEY_F13, 1); kbd.sync(); kbd.emit(EV_KEY, KEY_F13, 0); kbd.sync()
                 elif line.startswith(b'speed '):
                     try: MOUSE_SPEED = max(200.0, min(3000.0, float(line.split()[1])))
                     except ValueError: pass

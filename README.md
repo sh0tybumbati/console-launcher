@@ -27,10 +27,39 @@ Requires: `electron`, `python3`, `chromium` (for web apps), `xdotool` (Stremio f
 `wpctl` (volume), `nmcli` (network status). Your user needs read access to `/dev/input`
 (`input` group) and `/dev/uinput` for the controller service.
 
-## Boot into it
-    sudo ./install-session.sh --autologin
+## Console session (Linux desktop environment)
+The launcher can be the whole desktop: a "Console" login session runs it on the
+[labwc](https://labwc.github.io) compositor with its own config in `session/labwc/`.
 
-Adds a "Console" GDM session running the launcher on labwc, and optionally enables autologin.
+    sudo pacman -S labwc                 # or your distro's package
+    sudo ./install-session.sh            # adds "Console" to the login screen
+    sudo ./install-session.sh --autologin  # boot straight into it (SDDM, GDM or greetd)
+    sudo ./install-session.sh --uninstall
+
+In the session:
+- Apps open fullscreen with no window borders, panels or desktop shortcuts.
+- **Guide goes home without closing the app.** The shelf marks it *Running*: A resumes it, Y closes it,
+  and Guide on the home screen also resumes it. Opening a different app closes the running one.
+  Web apps are paused while you are home.
+- The launcher is supervised (`session/supervisor`): it restarts after a crash and after an update,
+  and *Power → Sign out* ends the session. Logs: `~/.local/state/console-launcher/launcher.log`.
+- Keyboard escape hatches: Super+Esc = home, Ctrl+Alt+T = terminal, Ctrl+Alt+Backspace = leave.
+
+How it raises itself: Wayland gives apps no way to bring their own window forward, so the controller
+service presses F13 on its virtual keyboard and `rc.xml` binds F13 to "raise the window titled Console".
+Without the controller service it falls back to `wtype`.
+
+Outside the session (e.g. run from your normal desktop) Guide closes the app as before.
+
+### Testing the session without logging out
+Run it headless and drive it with `wtype` / screenshot it with `grim`:
+
+    XDG_RUNTIME_DIR=/tmp/ct WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 CONSOLE_NO_PAD=1 \
+      CONSOLE_DEBUG=1 CONSOLE_APPS=/path/to/test-apps.json ./session/console-session
+    # then with XDG_RUNTIME_DIR=/tmp/ct WAYLAND_DISPLAY=wayland-0: wtype -k Return; grim shot.png
+
+`CONSOLE_NO_PAD` skips the controller service (its uinput devices would land in your real desktop),
+`CONSOLE_APPS` swaps the shelf, `CONSOLE_DEBUG` copies the UI's console to the log.
 
 ## Configure
 - `apps.json` defines the shelf. Web apps need `url` + `partition`; native apps use `cmd`.
