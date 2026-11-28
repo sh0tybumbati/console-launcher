@@ -111,6 +111,8 @@ def absinfo(fd, code):
     _, mn, mx, _, _, _ = struct.unpack('6i', buf)
     return mn, mx
 
+def log(*a): print('[pad]', time.strftime('%H:%M:%S'), *a, file=sys.stderr, flush=True)
+
 def notify(msg=b'home'):
     try:
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -147,6 +149,8 @@ def rescan():
                 except OSError: pass
         except OSError: continue
         devs[path] = {'f': f, 'held': set(), 'rng': rng, 'dir': {}}
+        try: log('gamepad connected:', open(f'/sys/class/input/{os.path.basename(path)}/device/name').read().strip(), path)
+        except OSError: pass
         sel.register(f, selectors.EVENT_READ, path)
 
 def drop(path):
@@ -177,7 +181,7 @@ def handle(d, t, code, value):
         else: d['held'].discard(code)
         if code == BTN_SELECT and value == 1: d['combo'] = False
         if value == 1 and (code == BTN_MODE or (code in (BTN_SELECT, BTN_START) and {BTN_SELECT, BTN_START} <= d['held'])):
-            if time.time() - last_home > 0.8: last_home = time.time(); notify()
+            if time.time() - last_home > 0.8: last_home = time.time(); log('home button'); notify()
             d['combo'] = True
         # Select tapped on its own toggles the on-screen keyboard; Start is Enter while it is open.
         if code == BTN_SELECT and value == 0 and not d.get('combo'): notify(b'osk')
@@ -233,6 +237,7 @@ while True:
                 elif line.startswith(b'type '): type_text(line[5:].decode('utf-8', 'ignore'))
                 elif line.startswith(b'tap ') and line[4:].decode() in TAP_KEYS: tap(TAP_KEYS[line[4:].decode()])
                 elif line.strip() == b'key home' and kbd:      # works even with mapping off (Steam)
+                    log('pressing F13 (raise launcher)')
                     kbd.emit(EV_KEY, KEY_F13, 1); kbd.sync(); kbd.emit(EV_KEY, KEY_F13, 0); kbd.sync()
                 elif line.startswith(b'speed '):
                     try: MOUSE_SPEED = max(200.0, min(3000.0, float(line.split()[1])))

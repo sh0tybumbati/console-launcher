@@ -85,6 +85,7 @@ function padMode(on) { try { svc?.stdin.write(on ? 'mode on\n' : 'mode off\n'); 
 
 // Guide: from an app, go home (app keeps running in the session); from home, back to the app.
 function guidePressed() {
+  console.log(`[home] guide: fg=${fg} view=${!!view} app=${current?.app.name || '-'} osk=${oskOpen}`);
   if (oskOpen) return setOsk(false);
   if (fg === 'home' && SESSION && (view || current)) return resume();
   padMode(true);
