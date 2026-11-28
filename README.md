@@ -13,6 +13,13 @@ is controllable, and gives you a Guide button that returns you home from anywher
 - Power menu: restart, shut down, exit to desktop
 - Guide button (or Select+Start) closes the running app and returns to the launcher
 
+## Updates
+The launcher updates itself from this repo. It runs `git fetch` 20 s after start and every 6 h after that,
+shows an "Update available" badge, and lists the new commits under Settings → Software update.
+Press A there to install: it fast-forwards and restarts the launcher. With "Install updates
+automatically" on, it installs on its own, but only while you are on the home screen. A copy with
+local edits or local commits is never touched; update it with git yourself.
+
 ## Run
     ./run.sh
 

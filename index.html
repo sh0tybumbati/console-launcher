@@ -17,6 +17,8 @@
   #net{font-size:16px;opacity:.7;display:flex;align-items:center;gap:8px}
   #net:before{content:"";width:8px;height:8px;border-radius:50%;background:#4ade80;box-shadow:0 0 10px #4ade80}
   #net.off:before{background:#f87171;box-shadow:0 0 10px #f87171}
+  #upd{display:none;font-size:15px;padding:5px 14px;border-radius:20px;background:#ffd60a;color:#111;font-weight:600}
+  #upd.on{display:block}
   #temps{font-size:16px;opacity:.7;display:flex;gap:18px}
   #temps span.warm{color:#fbbf24}#temps span.hot{color:#f87171;opacity:1;font-weight:600}
   #date{font-size:15px;opacity:.6;text-transform:uppercase;letter-spacing:.12em;margin-right:-12px}
@@ -139,7 +141,7 @@
   body.horiz #hint{display:none}
 </style>
 <div id="glow"></div><div id="vig"></div><div id="grain"></div>
-<div id="top"><div id="brand">Console</div><div id="right"><div id="temps"></div><div id="net"></div><div id="date"></div><div id="clock"></div></div></div>
+<div id="top"><div id="brand">Console</div><div id="right"><div id="upd">Update available</div><div id="temps"></div><div id="net"></div><div id="date"></div><div id="clock"></div></div></div>
 <div id="info"><div class="kicker" id="kick"></div><h1 id="ititle"></h1><p id="itag"></p>
   <span class="btn"><b>A</b><span id="verb">Open</span></span></div>
 <div id="stage"></div><div id="ticks"></div>
@@ -152,7 +154,7 @@
 <div id="power"><div class="box"><h2>Power</h2><div id="popts"></div></div></div>
 <script>
 let all=[],apps=[],sel=0,busy=false,powerOpen=false,psel=0,S={},settingsOpen=false;
-const DEF={hidden:[],order:[],horizontal:false,loop:false,sounds:true,spin:true,glow:true,clock24:false,mouseSpeed:900};
+const DEF={hidden:[],order:[],horizontal:false,loop:false,sounds:true,spin:true,glow:true,clock24:false,mouseSpeed:900,autoUpdate:false};
 const stage=document.getElementById('stage'),ticks=document.getElementById('ticks');let els=[];
 const GAP=50;
 // ---- tiny UI sounds (WebAudio, no files) ----
@@ -245,6 +247,9 @@ function screenRoot(){return {title:'Settings',desc:'Customize your console.',ro
   {l:'Cursor speed',v:()=>bar((S.mouseSpeed-300)/1700)+pill(S.mouseSpeed),
     adj:d=>{S.mouseSpeed=Math.max(300,Math.min(2000,S.mouseSpeed+d*100));save();tick();},hint:'Right-stick mouse speed for apps that need a pointer.'},
   {l:'Network',v:()=>pill(netName||'—'),info:true,hint:'Current connection.'},
+  {l:'Software update',v:()=>pill(updLabel()),enter:()=>updAction(),info:true,hint:updHint()},
+  {l:'Install updates automatically',v:()=>onoff(S.autoUpdate),enter:()=>{S.autoUpdate=!S.autoUpdate;save();},
+    hint:'Installs new versions while you are on the home screen, then restarts the launcher.'},
   {l:resetArm?'Press A again to confirm':'Reset to defaults',v:()=>'',enter:()=>{if(!resetArm){resetArm=true;return;}
       S={...DEF,hidden:[],order:[]};save();api.saveSettings(S);resetArm=false;build('Settings');tickClock();back();},hint:'Restores all apps and preferences.'},
 ]};}
@@ -284,6 +289,24 @@ function settingsKey(e){
   if(e.key===' '&&sc.x){grab=!grab;tick();drawSettings();return;}
   if(e.key==='Enter'){if(grab){grab=false;drawSettings();return;}if(r.enter){r.enter();if(!r.info)ok();drawSettings();}}
 }
+// ---- updates ----
+let U={status:'idle',behind:0,commits:[],version:''};
+const ago=t=>{if(!t)return'';const m=Math.round((Date.now()-t)/60000);return m<1?'just now':m<60?m+' min ago':Math.round(m/60)+' h ago';};
+function updLabel(){return {idle:'Not checked',checking:'Checking…',current:'Up to date',available:`${U.behind} new`,installing:'Installing…',
+  installed:'Restarting…',diverged:'Local commits',modified:'Local changes',unsupported:'Unavailable',error:U.error||'Error'}[U.status]||U.status;}
+function updHint(){const v=U.version?`Version ${U.version}. `:'';
+  if(U.status==='available')return v+'A installs and restarts. New: '+U.commits.slice(0,3).join(' · ');
+  if(U.status==='diverged'||U.status==='modified')return v+'This copy has local edits, so it will not update itself. Update it with git.';
+  if(U.status==='unsupported')return 'This copy is not a git checkout.';
+  return v+(U.checked?'Checked '+ago(U.checked)+'. ':'')+'A checks now.';}
+async function updAction(){if(U.status==='available'){api.installUpdate();return;}
+  if(U.status!=='checking'&&U.status!=='installing')api.checkUpdate();}
+function showUpd(st){U=st;upd.classList.toggle('on',U.status==='available');
+  if(U.status==='installing'){lname.textContent='Updating';launchEl.classList.add('on');busy=true;}
+  if(U.status==='installed')lname.textContent='Restarting';
+  if(U.status==='error'&&busy&&lname.textContent==='Updating'){launchEl.classList.remove('on');busy=false;}
+  if(settingsOpen)drawSettings();}
+api.onUpdate(showUpd);api.update().then(showUpd);
 // ---- boot ----
 (async()=>{
   S={...DEF,...(await api.getSettings())};S.hidden=S.hidden||[];S.order=S.order||[];

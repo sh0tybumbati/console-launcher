@@ -14,6 +14,7 @@ function installed(cmd) {
   return (process.env.PATH || '').split(path.delimiter).some(d => { try { fs.accessSync(path.join(d, cmd[0]), fs.constants.X_OK); return true; } catch { return false; } });
 }
 const run = (cmd, args) => new Promise(res => execFile(cmd, args, { timeout: 3000 }, (e, out) => res(e ? '' : String(out))));
+const updater = require('./updater');
 const SOCK = path.join(process.env.XDG_RUNTIME_DIR || '/tmp', 'console-launcher.sock');
 
 function fit() { if (view && win) { const [w, h] = win.getContentSize(); view.setBounds({ x: 0, y: 0, width: w, height: h }); } }
@@ -123,7 +124,26 @@ app.whenReady().then(() => {
   win.on('resize', fit);
   win.loadFile(path.join(__dirname, 'index.html'));
   startGuideService();
+  startUpdates();
 });
+
+// ---- updates: check at start and every 6 h; install automatically only while idle at home ----
+const UPDATE_EVERY = 6 * 3600e3;
+function startUpdates() {
+  updater.onChange(st => { if (win && !win.isDestroyed()) win.webContents.send('update', st); });
+  const tick = async () => {
+    const st = await updater.check();
+    if (st.status === 'available' && readSettings().autoUpdate && !view && !current) installUpdate();
+  };
+  setTimeout(tick, 20000);            // let the network come up after boot
+  setInterval(tick, UPDATE_EVERY);
+}
+async function installUpdate() {
+  if (await updater.apply()) setTimeout(() => { app.relaunch(); app.exit(0); }, 1500);
+}
+ipcMain.handle('update:get', () => updater.get());
+ipcMain.handle('update:check', () => updater.check());
+ipcMain.handle('update:install', () => installUpdate());
 
 ipcMain.on('go-home', goHome);
 // CPU/GPU temperatures straight from sysfs (no extra tools needed); returns whatever exists.
