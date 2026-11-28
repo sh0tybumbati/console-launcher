@@ -1,9 +1,10 @@
 # Console Launcher
 
-A couch-friendly, controller-driven launcher for Linux. Apps appear as a vertical crate of
-record sleeves; pick one with the d-pad and it opens fullscreen. Built with Electron, plus a
-small Python service that turns any gamepad into a virtual keyboard and mouse so every app
-is controllable, and gives you a Guide button that returns you home from anywhere.
+A couch-friendly, controller-driven media console. On Linux it can be the whole desktop (a "Console"
+login session) or an app on your normal desktop; on Windows and macOS it runs as an app. Apps appear as
+a crate of record sleeves; pick one with the d-pad and it opens fullscreen. Built with Electron, plus a
+small controller service (Python on Linux, PowerShell on Windows) that turns any gamepad into a virtual
+keyboard and mouse so every app is controllable, and gives you a Guide button that returns you home.
 
 ## Features
 - Vertical record-sleeve shelf with ambient colour glow, spinning vinyl and UI sounds
@@ -12,7 +13,7 @@ is controllable, and gives you a Guide button that returns you home from anywher
 - Settings: display (resolution, refresh rate, scale; in the Console session, with a 15 s
   keep-or-revert check, saved per screen), show/hide/reorder apps, Wi-Fi (scan, join with the on-screen keyboard, forget),
   Bluetooth (pair controllers and headsets, connect, remove), volume, audio output, sounds, clock, cursor speed
-- Power menu: restart, shut down, exit to desktop
+- Power menu: sleep, restart, shut down, sign out / quit
 - Guide button (or Select+Start) closes the running app and returns to the launcher
 
 ## Updates
@@ -26,8 +27,12 @@ local edits or local commits is never touched; update it with git yourself.
     ./run.sh
 
 Requires: `electron`, `python3`, `chromium` (for web apps), `xdotool` (Stremio fullscreen),
-`wpctl` (volume), `nmcli` (network status). Your user needs read access to `/dev/input`
+`pactl` (volume; PipeWire's `pipewire-pulse` provides it), `nmcli` (network status). Your user needs read access to `/dev/input`
 (`input` group) and `/dev/uinput` for the controller service.
+
+Volume (triggers, Settings) goes to the output you actually hear: when the default output is a DSP
+filter such as Omarchy's equalizer, it changes the speakers or headphones underneath, like the desktop's
+volume keys do.
 
 ## Run it as an app on your desktop
     ./install-app.sh           # adds "Console" to your app launcher (no sudo); --remove to undo
@@ -76,10 +81,36 @@ Run it headless and drive it with `wtype` / screenshot it with `grim`:
 `CONSOLE_NO_PAD` skips the controller service (its uinput devices would land in your real desktop),
 `CONSOLE_APPS` swaps the shelf, `CONSOLE_DEBUG` copies the UI's console to the log.
 
+## Windows and macOS
+The same launcher runs as a fullscreen app (`--windowed` for a window, F11 toggles). Apps close when you go
+home; there's no session or multitasking there. Settings has volume, audio output, Wi-Fi and Bluetooth on
+both, and resolution/refresh rate on Windows (it lasts while Console runs; Windows' own setting comes back
+when you quit).
+- **Windows:** `native/win-helper.ps1` reads Xbox (XInput) pads, maps them to keys and mouse like on Linux,
+  and handles Guide (or Back+Start) and the trigger volume. Nothing to install. Turn off Settings › Gaming ›
+  "Open Xbox Game Bar using this button on a controller", or Guide opens the Game Bar too.
+  Ctrl+Alt+H, or `console-launcher --home`, also goes home.
+- **macOS:** no system-wide controller access without a signed helper, so the controller works while Console
+  is in front (Gamepad API); Ctrl+Alt+H goes home from other apps. Optional: `brew install blueutil`
+  (Bluetooth pairing) and `brew install switchaudio-osx` (audio output).
+- Neither has been run on real hardware yet; see `docs/NOTES.md`.
+
+## Installers
+`.github/workflows/build.yml` builds Linux (AppImage, .deb, .rpm), Windows (installer + portable) and macOS
+(universal .dmg) installers. Run it from the Actions tab, or push a `v*` tag to attach them to a draft
+release. Locally: `npm ci` then `npm run dist:linux` (or `dist:win`, `dist:mac` on those systems). The .deb
+and .rpm also add the Console login session. Installed builds don't self-update yet (that needs a decision,
+see `docs/NOTES.md`); a git checkout does.
+
 ## Configure
-- `apps.json` defines the shelf. Web apps need `url` + `partition`; native apps use `cmd`.
-- User preferences live in `~/.config/console-launcher/settings.json`.
-- Controller button codes are at the top of `guide-service.py` (written for an Xbox-style pad).
+- `apps.json` defines the shelf. Web apps need `url` + `partition`; native apps use `cmd`, or `cmds` (the
+  first one installed wins) with an optional `install` recipe. `"win32"`, `"darwin"` or `"linux"` keys
+  override fields on that OS, and `"platforms": ["linux"]` limits an app to some OSes. Put your own copy in
+  the data folder below to change the shelf without editing the repo.
+- Preferences live in `settings.json` in the data folder: `~/.config/console-launcher` (Linux),
+  `%APPDATA%\console-launcher` (Windows), `~/Library/Application Support/console-launcher` (macOS).
+- Controller button codes are at the top of `native/linux-pad.py` (written for an Xbox-style pad).
+- The OS-specific parts live in `platform/linux`, `platform/win32` and `platform/darwin`.
 
 ## On-screen keyboard
 Tap **Select** to open or close it, anywhere. While it is up the pad drives the keyboard:

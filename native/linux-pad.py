@@ -6,7 +6,7 @@
       right stick = mouse             RB / R3 = left click      LB = right click
     The launcher sends 'mode off' (e.g. for Steam, which has its own controller
     handling) and 'mode on' on stdin."""
-import fcntl, glob, os, selectors, socket, struct, subprocess, sys, time
+import fcntl, glob, os, selectors, socket, struct, sys, time
 
 EV_SYN, EV_KEY, EV_REL, EV_ABS = 0, 1, 2, 3
 BTN_A, BTN_B, BTN_X, BTN_Y, BTN_LB, BTN_RB = 304, 305, 307, 308, 310, 311
@@ -137,12 +137,7 @@ def volume_tick(now):
     d = (1 if trig['rt'] else 0) - (1 if trig['lt'] else 0)
     if not d or not mapping_on or now < vol_next: return
     vol_next = now + 0.12
-    try:
-        subprocess.Popen(['wpctl', 'set-volume', '-l', '1.0', '@DEFAULT_AUDIO_SINK@', '3%+' if d > 0 else '3%-'],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except OSError:
-        return
-    notify(b'vol')    # launcher reads the new level and shows the indicator
+    notify(b'vol+' if d > 0 else b'vol-')    # the launcher changes the volume and shows the indicator
 
 def rescan():
     for path in glob.glob('/dev/input/event*'):

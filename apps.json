@@ -147,7 +147,51 @@
    "--noninteractive",
    "flathub",
    "com.stremio.Stremio"
-  ]
+  ],
+  "win32": {
+   "cmds": [
+    [
+     "%LOCALAPPDATA%\\Programs\\Stremio\\stremio-shell-ng.exe"
+    ],
+    [
+     "%LOCALAPPDATA%\\Programs\\LNV\\Stremio-4\\stremio.exe"
+    ],
+    [
+     "%ProgramFiles%\\Stremio\\stremio-shell-ng.exe"
+    ]
+   ],
+   "install": [
+    "winget",
+    "install",
+    "-e",
+    "--id",
+    "Stremio.Stremio",
+    "--silent",
+    "--accept-package-agreements",
+    "--accept-source-agreements"
+   ]
+  },
+  "darwin": {
+   "cmds": [
+    [
+     "open",
+     "-W",
+     "-a",
+     "Stremio"
+    ]
+   ],
+   "stop": [
+    "osascript",
+    "-e",
+    "quit app \"Stremio\""
+   ],
+   "install": [
+    "brew",
+    "install",
+    "--cask",
+    "stremio"
+   ]
+  }
  },
  {
   "name": "Steam",
@@ -164,7 +208,32 @@
   "c1": "#2a8fd1",
   "c2": "#07203a",
   "tag": "Big Picture games",
-  "style": "bold"
+  "style": "bold",
+  "win32": {
+   "cmd": [
+    "%ProgramFiles(x86)%\\Steam\\steam.exe",
+    "-gamepadui"
+   ],
+   "stop": [
+    "%ProgramFiles(x86)%\\Steam\\steam.exe",
+    "-shutdown"
+   ]
+  },
+  "darwin": {
+   "cmd": [
+    "open",
+    "-W",
+    "-a",
+    "Steam",
+    "--args",
+    "-gamepadui"
+   ],
+   "stop": [
+    "osascript",
+    "-e",
+    "quit app \"Steam\""
+   ]
+  }
  },
  {
   "name": "RetroArch",
@@ -193,7 +262,52 @@
    "--noninteractive",
    "flathub",
    "org.libretro.RetroArch"
-  ]
+  ],
+  "win32": {
+   "cmds": [
+    [
+     "C:\\RetroArch-Win64\\retroarch.exe",
+     "-f"
+    ],
+    [
+     "retroarch",
+     "-f"
+    ]
+   ],
+   "install": [
+    "winget",
+    "install",
+    "-e",
+    "--id",
+    "Libretro.RetroArch",
+    "--silent",
+    "--accept-package-agreements",
+    "--accept-source-agreements"
+   ]
+  },
+  "darwin": {
+   "cmds": [
+    [
+     "open",
+     "-W",
+     "-a",
+     "RetroArch",
+     "--args",
+     "-f"
+    ]
+   ],
+   "stop": [
+    "osascript",
+    "-e",
+    "quit app \"RetroArch\""
+   ],
+   "install": [
+    "brew",
+    "install",
+    "--cask",
+    "retroarch"
+   ]
+  }
  },
  {
   "name": "Power",
@@ -210,26 +324,5 @@
   "c2": "#0e1219",
   "tag": "Apps, sound & preferences",
   "style": "light"
- },
- {
-  "name": "Reboot",
-  "cmd": [
-   "systemctl",
-   "reboot"
-  ],
-  "system": true
- },
- {
-  "name": "Shut Down",
-  "cmd": [
-   "systemctl",
-   "poweroff"
-  ],
-  "system": true
- },
- {
-  "name": "Exit to Desktop",
-  "quit": true,
-  "system": true
  }
 ]

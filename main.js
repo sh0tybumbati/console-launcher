@@ -1,30 +1,50 @@
-const { app, BrowserWindow, WebContentsView, ipcMain } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, screen, shell, globalShortcut } = require('electron');
 const net = require('net');
-const { screen } = require('electron');
-const { spawn, execFile } = require('child_process');
+const { spawn } = require('child_process');
 const fs = require('fs'), path = require('path'), os = require('os');
+const plat = require('./platform');
+const { which } = require('./platform/common');
+const updater = require('./updater');
+const { wm, display, conn } = plat;
 
-const apps = JSON.parse(fs.readFileSync(process.env.CONSOLE_APPS || path.join(__dirname, 'apps.json'), 'utf8'));
-let win, view = null, current = null, svc = null;
-// In the Console session (labwc) apps keep running behind Home; elsewhere Home closes them.
-const wm = require('./platform/linux/wm');
-const display = require('./platform/linux/display');
-const power = require('./platform/linux/power');
+// Keep the profile (embedded web app logins) in ~/.config/console-launcher (Linux),
+// %APPDATA%\console-launcher (Windows) or ~/Library/Application Support/console-launcher (macOS).
+const DATA = path.join(app.getPath('appData'), 'console-launcher');
+app.setPath('userData', DATA);
+
+const LINUX = process.platform === 'linux';
 const SESSION = !!process.env.CONSOLE_SESSION, SUPERVISED = !!process.env.CONSOLE_SUPERVISED;
 // Apps keep running behind Home wherever we can switch windows both ways (labwc session, Hyprland).
 const MULTI = wm.canSwitch;
-const appClass = a => a.wmclass || a.fullscreen;   // window class pattern, for apps not in our process tree
-let fg = 'home', viewApp = null;   // fg: what is on screen: 'home' | 'view' | 'ext'
-const SETTINGS = path.join(os.homedir(), '.config', 'console-launcher', 'settings.json');
-const readSettings = () => { try { return JSON.parse(fs.readFileSync(SETTINGS, 'utf8')); } catch { return {}; } };
-// First launch option that is actually installed (apps.json may give several as "cmds").
-function installed(cmd) {
-  if (cmd[0] === 'flatpak') return require('child_process').spawnSync('flatpak', ['info', cmd[2]], { stdio: 'ignore' }).status === 0;
-  return (process.env.PATH || '').split(path.delimiter).some(d => { try { fs.accessSync(path.join(d, cmd[0]), fs.constants.X_OK); return true; } catch { return false; } });
+const windowed = process.argv.includes('--windowed');
+
+// ---- apps.json: shared entries plus per-OS overrides ("linux" / "win32" / "darwin" keys, "platforms" filter).
+// $CONSOLE_APPS, else your own copy in the data folder, else the bundled one.
+function loadApps() {
+  const files = [process.env.CONSOLE_APPS, path.join(DATA, 'apps.json'), path.join(__dirname, 'apps.json')].filter(Boolean);
+  let list = null;
+  for (const f of files) { try { list = JSON.parse(fs.readFileSync(f, 'utf8')); break; } catch {} }
+  return list.filter(a => !a.platforms || a.platforms.includes(process.platform))
+    .map(({ linux, win32, darwin, platforms, ...a }) => ({ ...a, ...({ linux, win32, darwin }[process.platform] || {}) }));
 }
-const run = (cmd, args) => new Promise(res => execFile(cmd, args, { timeout: 3000 }, (e, out) => res(e ? '' : String(out))));
-const updater = require('./updater');
-const conn = require('./platform/linux/connectivity');
+const apps = loadApps();
+const appClass = a => a.wmclass || a.fullscreen;   // window class pattern, for apps not in our process tree
+
+const SETTINGS = path.join(DATA, 'settings.json');
+const readSettings = () => { try { return JSON.parse(fs.readFileSync(SETTINGS, 'utf8')); } catch { return {}; } };
+
+// %HOME%, %APP% and any environment variable (%LOCALAPPDATA%, %ProgramFiles(x86)%, ...) in commands.
+const expand = s => s.replace(/%([^%]+)%/g, (m, k) => {
+  if (k === 'HOME') return os.homedir();
+  if (k === 'APP') return __dirname;
+  const key = Object.keys(process.env).find(e => e.toLowerCase() === k.toLowerCase());
+  return key ? process.env[key] : m;
+});
+const installed = cmd => plat.isInstalled(cmd.map(expand));
+const isURL = s => /^[a-z][\w+.-]*:\/\//i.test(s);
+
+let win, view = null, current = null, pad = null, nativePad = false;
+let fg = 'home', viewApp = null;   // fg: what is on screen: 'home' | 'view' | 'ext'
 const SOCK = path.join(process.env.XDG_RUNTIME_DIR || '/tmp', 'console-launcher.sock');
 
 function fit() {
@@ -46,10 +66,19 @@ const sendRunning = () => { if (win && !win.isDestroyed()) win.webContents.send(
 function raiseLauncher() {
   if (wm.kind === 'hyprland') { wm.focusLauncher(); return; }
   if (SESSION) {
-    if (svc && svc.exitCode === null) { try { svc.stdin.write('key home\n'); } catch {} }
+    if (pad?.alive?.()) pad.send('key home');
     else spawn('wtype', ['-k', 'F13'], { stdio: 'ignore' }).on('error', () => {});   // no controller service
+    return;
   }
-  else { if (win.isMinimized()) win.restore(); win.show(); win.focus(); }   // labwc does it all in the session
+  if (!win) return;
+  if (win.isMinimized()) win.restore();
+  if (process.platform === 'win32') {          // Windows only lets the foreground app take focus; borrow it
+    win.setAlwaysOnTop(true); win.show(); win.focus();
+    setTimeout(() => win && !win.isDestroyed() && win.setAlwaysOnTop(false), 300);
+  } else {
+    if (process.platform === 'darwin') app.focus({ steal: true });
+    win.show(); win.focus();
+  }
 }
 
 function hideView() {
@@ -71,8 +100,11 @@ const goHome = () => MULTI ? hideView() : closeView();
 function closeExternal() {
   if (!current) return;
   const c = current; current = null;
-  if (c.app.stop) spawn(c.app.stop[0], c.app.stop.slice(1), { stdio: 'ignore', detached: true }).unref();
-  else if (c.pid) { try { process.kill(-c.pid, 'SIGTERM'); } catch {} }
+  if (c.app.stop) {
+    const stop = c.app.stop.map(expand);
+    if (isURL(stop[0])) shell.openExternal(stop[0]);
+    else spawn(stop[0], stop.slice(1), { stdio: 'ignore', detached: true, windowsHide: true }).on('error', () => {}).unref();
+  } else if (c.pid) plat.killTree(c.pid);
   if (fg === 'ext') fg = 'home';
   sendRunning();
 }
@@ -88,10 +120,10 @@ function resume() {
   }
 }
 
-// Guide button from guide-service.py: leave whatever is running, show the launcher.
-function padMode(on) { try { svc?.stdin.write(on ? 'mode on\n' : 'mode off\n'); } catch {} }
+// Apps with their own controller support (Steam) get the raw pad: the service stops mapping it to keys.
+const padMode = on => pad?.send(on ? 'mode on' : 'mode off');
 
-// Guide: from an app, go home (app keeps running in the session); from home, back to the app.
+// Guide: from an app, go home (the app keeps running where we can switch back); from home, back to the app.
 function guidePressed() {
   if (idle.blank) return wake();
   console.log(`[home] guide: fg=${fg} view=${!!view} app=${current?.app.name || '-'} osk=${oskOpen}`);
@@ -133,7 +165,7 @@ function setOsk(on) {
   if (on === oskOpen) return;
   if (on && fg === 'ext' && !SESSION) return;     // no overlay over native apps outside the session
   oskOpen = on;
-  try { svc?.stdin.write(on ? 'osk on\n' : 'osk off\n'); } catch {}
+  pad?.send(on ? 'osk on' : 'osk off');
   if (overlay) overlay.setIgnoreMouseEvents(!on);
   else if (on) { win.contentView.addChildView(oskView); fit(); }
   else win.contentView.removeChildView(oskView);
@@ -142,7 +174,7 @@ function setOsk(on) {
 const WC_KEYS = { Backspace: 'Backspace', Enter: 'Enter', Left: 'Left', Right: 'Right', Tab: 'Tab' };
 ipcMain.on('osk:out', (_e, v) => {
   if (fg === 'ext') {          // native app: type through the controller service's virtual keyboard
-    try { svc?.stdin.write(v.text != null ? `type ${v.text.replace(/\n/g, '')}\n` : `tap ${v.key}\n`); } catch {}
+    pad?.send(v.text != null ? `type ${v.text.replace(/\n/g, '')}` : `tap ${v.key}`);
     return;
   }
   const wc = fg === 'view' && view ? view.webContents : win.webContents;
@@ -154,7 +186,9 @@ ipcMain.on('osk:out', (_e, v) => {
 });
 ipcMain.on('osk:close', () => setOsk(false));
 ipcMain.on('osk:wake', () => activity());
-ipcMain.handle('osk:open', (_e, on) => setOsk(on !== false));
+ipcMain.handle('osk:open', (_e, on) => setOsk(on === 'toggle' ? !oskOpen : on !== false));
+// Gamepad API presses from the launcher page (no controller service): the keyboard takes them while it is open.
+ipcMain.handle('pad-btn', (_e, b) => { if (!oskOpen) return false; oskWC()?.send('osk:pad', String(b)); return true; });
 
 // ---- volume indicator ----
 let hudWin = null, hudTimer = null, hudBusy = false;
@@ -171,56 +205,56 @@ const hudJS = (pct, muted, top) => `(()=>{let e=document.getElementById('__vol')
 async function showVolume() {
   if (hudBusy) return; hudBusy = true;
   setTimeout(() => { hudBusy = false; }, 90);
-  await new Promise(r => setTimeout(r, 70));            // let wpctl apply the step first
-  const out = await run('wpctl', ['get-volume', '@DEFAULT_AUDIO_SINK@']);
-  const m = out.match(/[\d.]+/); if (!m) return;
-  const pct = Math.round(parseFloat(m[0]) * 100), muted = /MUTED/.test(out);
+  const { vol, muted } = await plat.getVolume();
+  const pct = Math.round(Math.min(1, vol) * 100);
+  if (win && !win.isDestroyed()) win.webContents.send('volume', vol, muted);    // keeps Settings in step
   if (overlay) { overlay.webContents.send('osk:vol', pct, muted); return; }
-  if (view) { view.webContents.executeJavaScript(hudJS(pct, muted, 36)).catch(() => {}); return; }
-  if (!current) { win.webContents.executeJavaScript(hudJS(pct, muted, 36)).catch(() => {}); return; }
-  // external app on screen: small always-on-top overlay window (best effort under Wayland)
+  if (fg === 'view' && view) { view.webContents.executeJavaScript(hudJS(pct, muted, 36)).catch(() => {}); return; }
+  if (fg !== 'ext') { win.webContents.executeJavaScript(hudJS(pct, muted, 36)).catch(() => {}); return; }
+  // A native app is on screen. On a Linux desktop, use its own indicator: a window of ours would be
+  // tiled or drawn as an opaque black box by the compositor (Hyprland), and might never hide.
+  if (LINUX) {
+    if (which('omarchy-osd')) spawn('omarchy-osd', ['-i', muted || !pct ? 'volume-muted' : 'volume-high', '-p', String(pct)], { stdio: 'ignore' }).on('error', () => {});
+    return;
+  }
+  // Windows/macOS: a small always-on-top overlay window.
   if (!hudWin || hudWin.isDestroyed()) {
     hudWin = new BrowserWindow({ title: 'Console Overlay Volume', width: 520, height: 90, frame: false, transparent: true, alwaysOnTop: true, focusable: false,
       skipTaskbar: true, show: false, hasShadow: false, resizable: false, webPreferences: { sandbox: true } });
     hudWin.setIgnoreMouseEvents(true);
     await hudWin.loadURL('data:text/html,<title>Console Overlay Volume</title><body style="margin:0;background:transparent;overflow:hidden">');
   }
-  try { const { width } = screen.getPrimaryDisplay().bounds; hudWin.setPosition(Math.round((width - 520) / 2), 30); } catch {}
+  try { const { x, width } = screen.getPrimaryDisplay().bounds; hudWin.setPosition(x + Math.round((width - 520) / 2), 30); } catch {}
   hudWin.setAlwaysOnTop(true, 'screen-saver');
   await hudWin.webContents.executeJavaScript(hudJS(pct, muted, 0));
   hudWin.showInactive();
   clearTimeout(hudTimer); hudTimer = setTimeout(() => { if (hudWin && !hudWin.isDestroyed()) hudWin.hide(); }, 1800);
 }
+let volChain = Promise.resolve();      // trigger steps arrive every 120 ms: apply them in order
+const stepVolume = d => { volChain = volChain.then(() => plat.stepVolume(d)).catch(() => {}).then(showVolume); return volChain; };
 
-function startGuideService() {
-  try { fs.unlinkSync(SOCK); } catch {}
-  net.createServer(c => c.on('data', d => {
-    for (const t of String(d).split('\n')) {
-      if (t === 'home') guidePressed();
-      else if (t === 'vol') showVolume();
-      else if (t === 'act') activity();
-      else if (t === 'osk') setOsk(!oskOpen);
-      else if (t.startsWith('pad ')) oskWC()?.send('osk:pad', t.slice(4));
-    }
-  })).listen(SOCK);
-  if (process.env.CONSOLE_NO_PAD) return;
-  svc = spawn('python3', ['-I', path.join(__dirname, 'guide-service.py')], { stdio: ['pipe', 'inherit', 'inherit'] });
-  svc.stdin.on('error', () => {});
-  const sp = readSettings().mouseSpeed; if (sp) svc.stdin.write(`speed ${sp | 0}\n`);
-  svc.on('error', e => console.error('guide service failed:', e.message));
+// ---- controller service ----
+// Linux: native/linux-pad.py, notifications on a unix socket. Windows: native/win-helper.ps1,
+// notifications on its stdout. macOS: none; the launcher page reads the pad with the Gamepad API.
+function padLine(t) {
+  if (t === 'home') guidePressed();
+  else if (t === 'vol') showVolume();
+  else if (t === 'vol+' || t === 'vol-') stepVolume(t === 'vol+' ? 1 : -1);
+  else if (t === 'act') activity();
+  else if (t === 'osk') setOsk(!oskOpen);
+  else if (t.startsWith('pad ')) oskWC()?.send('osk:pad', t.slice(4));
+  else if (t.startsWith('ready')) setNativePad(t === 'ready mapper');
 }
-
-// External X11/XWayland apps with no fullscreen flag: wait for the window, then ask the WM to fullscreen it.
-function fullscreenWhenReady(wmClass, tries = 60) {
-  const find = spawn('xdotool', ['search', '--class', wmClass]);
-  let out = '';
-  find.stdout.on('data', d => out += d);
-  find.on('error', () => {});
-  find.on('close', () => {
-    const id = out.trim().split('\n').filter(Boolean).pop();
-    if (id) setTimeout(() => spawn('xdotool', ['windowstate', '--add', 'FULLSCREEN', id], { stdio: 'ignore' }), 800);
-    else if (tries > 0) setTimeout(() => fullscreenWhenReady(wmClass, tries - 1), 500);
-  });
+function setNativePad(on) { nativePad = on; if (win && !win.isDestroyed()) win.webContents.send('pad', on); }
+function startPad() {
+  if (LINUX) {
+    try { fs.unlinkSync(SOCK); } catch {}
+    net.createServer(c => c.on('data', d => { for (const t of String(d).split('\n')) if (t) padLine(t); })).listen(SOCK);
+  }
+  if (process.env.CONSOLE_NO_PAD) return;
+  pad = plat.startPad(padLine, () => { pad = null; setNativePad(false); });
+  if (pad && LINUX) nativePad = true;
+  const sp = readSettings().mouseSpeed; if (sp) pad?.send(`speed ${sp | 0}`);
 }
 
 function openEmbedded(a) {
@@ -245,25 +279,33 @@ function openEmbedded(a) {
 }
 
 // One launcher at a time (it can be started from Roost, the app launcher or the session).
-if (!app.requestSingleInstanceLock()) { app.exit(0); }
-app.on('second-instance', () => { if (win) raiseLauncher(); });
+// `console-launcher --home` (a keybind or shortcut) tells the running one to come back.
+const wantsHome = process.argv.includes('--home');
+if (!app.requestSingleInstanceLock() || wantsHome) app.exit(0);
+app.on('second-instance', (_e, argv) => { if (!win) return; if (argv.includes('--home')) guidePressed(); else raiseLauncher(); });
 
 app.whenReady().then(() => {
   createOverlay();       // first, so the launcher window maps after it and takes focus
-  win = new BrowserWindow({ fullscreen: true, frame: false, backgroundColor: '#0b0d12',
+  const mac = process.platform === 'darwin';
+  win = new BrowserWindow({ fullscreen: !windowed && !mac, simpleFullscreen: !windowed && mac,   // macOS: no separate Space, so launched apps open on top
+    width: 1600, height: 900, frame: windowed && !SESSION, backgroundColor: '#0b0d12', title: 'Console',
+    icon: path.join(__dirname, 'build', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js') } });
   win.setMenuBarVisibility(false);
   win.on('resize', fit);
   // F11: fullscreen <-> window, for running it as an app on a desktop
   win.webContents.on('before-input-event', (e, i) => {
-    if (i.type === 'keyDown' && i.key === 'F11' && !SESSION) { e.preventDefault(); win.setFullScreen(!win.isFullScreen()); }
+    if (i.type === 'keyDown' && i.key === 'F11' && !SESSION) { e.preventDefault(); mac ? win.setSimpleFullScreen(!win.isSimpleFullScreen()) : win.setFullScreen(!win.isFullScreen()); }
   });
   win.loadFile(path.join(__dirname, 'index.html'));
   if (process.env.CONSOLE_DEBUG) win.webContents.on('console-message', (e) => console.log('[ui]', e.message));
-  startGuideService();
+  startPad();
   startUpdates();
-  display.restore(readSettings().display);
-  startIdle();     // Console session: saved resolution/scale per output
+  // Saved resolution: the session's own (labwc), or for as long as Console runs (Windows; it waits for the helper).
+  setTimeout(() => display.restore(readSettings().display).catch(() => {}), LINUX ? 0 : 1500);
+  startIdle();
+  // Keyboard fallback for Home where the OS allows global shortcuts (not Wayland; the session binds F13 / Super+Esc).
+  if (!LINUX) try { globalShortcut.register('Control+Alt+H', guidePressed); } catch {}
 });
 
 // ---- screen off + sleep (Console session only; a desktop has its own idle handling) ----
@@ -274,37 +316,42 @@ function activity() { idle.last = Date.now(); if (idle.blank) wake(); }
 async function blankScreen() {
   if (idle.blank) return;
   idle.blank = true; console.log('[idle] screen off');
-  try { svc?.stdin.write('blank on\n'); } catch {}
-  if (!(await power.displayPower(false))) { idle.overlay = true; overlay?.setIgnoreMouseEvents(false); overlay?.webContents.send('osk:blank', true); }
+  pad?.send('blank on');
+  if (!(await plat.idle.displayPower(false))) { idle.overlay = true; overlay?.setIgnoreMouseEvents(false); overlay?.webContents.send('osk:blank', true); }
 }
 async function wake() {
   if (!idle.blank) return;
   idle.blank = false; idle.last = Date.now(); console.log('[idle] screen on');
-  try { svc?.stdin.write('blank off\n'); } catch {}
+  pad?.send('blank off');
   if (idle.overlay) { idle.overlay = false; overlay?.webContents.send('osk:blank', false); overlay?.setIgnoreMouseEvents(!oskOpen); }
-  else await power.displayPower(true);
+  else await plat.idle.displayPower(true);
 }
 function goToSleep() {
   console.log('[idle] suspend');
   hideView();          // pauses a web app's video
-  power.suspend();
+  if (plat.idle) plat.idle.suspend(); else plat.power('sleep');
   setTimeout(() => { idle.last = Date.now(); wake(); }, 3000);   // runs again once we resume
 }
 function startIdle() {
-  if (!SESSION) return;
-  idle.sway = power.watchInput(10, () => { idle.kbIdle = true; }, () => { idle.kbIdle = false; activity(); });
+  if (!SESSION || !plat.idle) return;
+  idle.sway = plat.idle.watchInput(10, () => { idle.kbIdle = true; }, () => { idle.kbIdle = false; activity(); });
   if (idle.sway) idle.kbIdle = false;
   setInterval(async () => {
     const st = readSettings(), off = st.screenOff ?? 15, sleep = st.sleepAfter ?? 0;
-    if (!idle.kbIdle || await power.mediaPlaying()) idle.last = Date.now();
+    if (!idle.kbIdle || await plat.idle.mediaPlaying()) idle.last = Date.now();
     const mins = (Date.now() - idle.last) / 60000;
     if (sleep && mins >= sleep) { idle.last = Date.now(); goToSleep(); return; }
     if (off && mins >= off) blankScreen();
   }, 5000);
 }
-ipcMain.handle('sleep', () => goToSleep());
-ipcMain.handle('batteries', () => power.deviceBatteries());
-ipcMain.handle('power:tools', () => ({ wlopm: power.has('wlopm'), swayidle: power.has('swayidle') }));
+ipcMain.handle('batteries', () => plat.idle ? plat.idle.deviceBatteries() : []);
+ipcMain.handle('power:tools', () => plat.idle ? { wlopm: plat.idle.has('wlopm'), swayidle: plat.idle.has('swayidle') } : {});
+// Power menu: sleep, reboot, poweroff, quit (Sign out in the session).
+ipcMain.handle('power', (_e, id) => {
+  if (id === 'sleep') return goToSleep();
+  if (id === 'quit') { closeRunning(); return app.quit(); }
+  if (id === 'reboot' || id === 'poweroff') { closeRunning(); plat.power(id); }
+});
 
 // ---- updates: check at start and every 6 h; install automatically only while idle at home ----
 const UPDATE_EVERY = 6 * 3600e3;
@@ -329,7 +376,7 @@ const CONN = new Set(['wifiState', 'wifiConnect', 'wifiDisconnect', 'wifiForget'
 ipcMain.handle('conn', async (_e, fn, ...args) => CONN.has(fn) ? conn[fn](...args) : null);
 ipcMain.handle('display:get', () => display.state());
 ipcMain.handle('display:set', (_e, name, c) => display.apply(name, c));
-ipcMain.handle('env', () => ({ session: SESSION, wm: wm.kind, platform: process.platform }));
+ipcMain.handle('env', () => ({ session: SESSION, wm: wm.kind, platform: process.platform, nativePad }));
 ipcMain.handle('running', () => running());
 ipcMain.handle('close-running', () => closeRunning());
 ipcMain.handle('update:get', () => updater.get());
@@ -337,66 +384,31 @@ ipcMain.handle('update:check', () => updater.check());
 ipcMain.handle('update:install', () => installUpdate());
 
 ipcMain.on('go-home', goHome);
-// CPU/GPU temperatures straight from sysfs (no extra tools needed); returns whatever exists.
-function readTemps() {
-  const out = {}, base = '/sys/class/hwmon';
-  const rd = f => { try { return fs.readFileSync(f, 'utf8').trim(); } catch { return null; } };
-  let dirs = []; try { dirs = fs.readdirSync(base); } catch {}
-  for (const d of dirs) {
-    const name = rd(`${base}/${d}/name`); if (!name) continue;
-    const temps = [];
-    for (let n = 1; n <= 12; n++) {
-      const v = rd(`${base}/${d}/temp${n}_input`); if (v === null) continue;
-      temps.push({ label: rd(`${base}/${d}/temp${n}_label`) || '', c: Number(v) / 1000 });
-    }
-    if (!temps.length) continue;
-    const pick = (re) => (temps.find(t => re.test(t.label)) || temps[0]).c;
-    if (['coretemp', 'k10temp', 'zenpower'].includes(name) && out.cpu == null) out.cpu = pick(/Package|Tctl|Tdie/);
-    else if (['amdgpu', 'radeon', 'nouveau'].includes(name) && out.gpu == null) out.gpu = pick(/edge|junction/i);
-  }
-  if (out.cpu == null) { const t = rd('/sys/class/thermal/thermal_zone0/temp'); if (t) out.cpu = Number(t) / 1000; }
-  return out;
-}
-ipcMain.handle('temps', async () => {
-  const t = readTemps();
-  if (t.gpu == null) {   // proprietary NVIDIA exposes no hwmon temp
-    const g = await run('nvidia-smi', ['--query-gpu=temperature.gpu', '--format=csv,noheader']);
-    if (g && !isNaN(parseInt(g))) t.gpu = parseInt(g);
-  }
-  return t;
-});
+ipcMain.on('pad-home', guidePressed);      // Guide seen by the launcher page's Gamepad API (macOS)
+ipcMain.handle('temps', () => plat.temps());
 ipcMain.handle('settings:get', () => readSettings());
 ipcMain.handle('settings:set', (_e, v) => {
   fs.mkdirSync(path.dirname(SETTINGS), { recursive: true });
   fs.writeFileSync(SETTINGS, JSON.stringify(v, null, 1));
-  if (v.mouseSpeed) try { svc?.stdin.write(`speed ${Number(v.mouseSpeed) | 0}\n`); } catch {}
+  if (v.mouseSpeed) pad?.send(`speed ${Number(v.mouseSpeed) | 0}`);
 });
-ipcMain.handle('audio:get', async () => {
-  const vol = await run('wpctl', ['get-volume', '@DEFAULT_AUDIO_SINK@']);
-  const st = await run('wpctl', ['status']);
-  const block = (st.split('Sinks:')[1] || '').split('Sources:')[0] || '';
-  const sinks = block.split('\n').map(l => l.match(/^[\s│├└─]*(\*)?\s*(\d+)\.\s+(.+?)\s+\[vol/)).filter(Boolean)
-    .map(m => ({ id: Number(m[2]), name: m[3].replace(/^Built-in Audio /, ''), def: !!m[1] }));
-  return { vol: parseFloat((vol.match(/[\d.]+/) || [1])[0]), muted: /MUTED/.test(vol), sinks };
-});
-ipcMain.handle('audio:vol', (_e, v) => run('wpctl', ['set-volume', '@DEFAULT_AUDIO_SINK@', String(Math.max(0, Math.min(1.5, v)))]));
-ipcMain.handle('audio:mute', () => run('wpctl', ['set-mute', '@DEFAULT_AUDIO_SINK@', 'toggle']));
-ipcMain.handle('audio:sink', (_e, id) => run('wpctl', ['set-default', String(id | 0)]));
-ipcMain.handle('apps', () => apps.map(({ cmd, cmds, install, ua, stop, url, partition, ...pub }) => pub));
-ipcMain.handle('status', () => new Promise(res => execFile('nmcli', ['-t', '-f', 'TYPE,STATE,CONNECTION', 'dev'], { timeout: 3000 }, (err, out) => {
-  if (err) return res('');
-  const l = String(out).split('\n').map(x => x.split(':')).find(p => p[1] === 'connected' && (p[0] === 'wifi' || p[0] === 'ethernet'));
-  res(l ? (l[0] === 'wifi' ? l[2] : 'Wired') : 'Offline');
-})));
+ipcMain.handle('audio:get', () => plat.getAudio());
+ipcMain.handle('audio:vol', (_e, v) => plat.setVolume(Number(v)));
+ipcMain.handle('audio:step', (_e, d) => stepVolume(d));
+ipcMain.handle('audio:mute', () => plat.toggleMute());
+ipcMain.handle('audio:sink', (_e, id) => plat.setSink(id));
+ipcMain.handle('apps', () => apps.map(({ cmd, cmds, install, ua, stop, url, partition, open, ...pub }) => pub));
+ipcMain.handle('status', () => plat.network());
 let installing = false;
-// Missing app with an "install" recipe (user-level flatpak, so no sudo): install it, then launch it.
+// Missing app with an "install" recipe (flatpak --user / winget / brew, no admin): install it, then launch it.
 function installThenLaunch(i) {
   const a = apps[i];
   if (installing) return;
   installing = true;
   const busy = (text, on = true) => win.webContents.send('busy', text, on);
   busy(`Installing ${a.name}`);
-  const p = spawn(a.install[0], a.install.slice(1), { stdio: 'ignore' });
+  const inst = a.install.map(expand);
+  const p = spawn(inst[0], inst.slice(1), { stdio: 'ignore', windowsHide: true });
   p.on('error', () => { installing = false; busy('', false); win.webContents.send('error', `Could not install ${a.name}`); });
   p.on('exit', code => {
     installing = false;
@@ -405,29 +417,42 @@ function installThenLaunch(i) {
   });
 }
 
+// Web apps that don't embed (DRM) open in an installed Chromium-family browser as a fullscreen app window.
+function browserCmd(a) {
+  const b = plat.browser();
+  return b && [b, `--app=${a.url}`, '--start-fullscreen', `--user-data-dir=${path.join(DATA, a.partition)}`,
+    '--password-store=basic', '--no-first-run', '--no-default-browser-check', '--disable-session-crashed-bubble'];
+}
+
 ipcMain.handle('launch', (_e, i) => launchApp(i));
 function launchApp(i) {
   const a = apps[i];
+  if (!a) return;
   if (a.quit) { closeRunning(); return app.quit(); }
   if (a.system) closeRunning();
   const r = running();
   if (r && r.idx === i) return resume();
   if (r && !a.power && !a.settings) closeRunning();     // one app at a time, like a console
   if (a.url && a.embed !== false) return openEmbedded(a);
+  if (a.open) {      // URL scheme handled by another app, e.g. steam://open/bigpicture
+    shell.openExternal(a.open);
+    current = { app: a, pid: null }; fg = 'ext'; sendRunning();
+    padMode(!a.nopad);
+    return;
+  }
   const pick = a.cmds ? a.cmds.find(installed) : null;
   if (a.cmds && !pick) {
     if (a.install) return installThenLaunch(i);
     return win.webContents.send('error', `${a.name} is not installed`);
   }
-  const cmd = (pick || a.cmd || ['chromium', `--app=${a.url}`, '--start-fullscreen',
-      `--user-data-dir=%HOME%/.config/console-launcher/${a.partition}`,
-      '--password-store=basic', '--no-first-run', '--disable-session-crashed-bubble'])
-    .map(s => s.replace('%HOME%', os.homedir()).replace('%APP%', __dirname));
-  const child = spawn(cmd[0], cmd.slice(1), { stdio: 'ignore', detached: true });
+  let cmd = pick || a.cmd || (a.url && browserCmd(a));
+  if (!cmd) return win.webContents.send('error', `${a.name} needs Chrome, Edge or Chromium installed`);
+  cmd = cmd.map(expand);
+  const child = spawn(cmd[0], cmd.slice(1), { stdio: 'ignore', detached: true, windowsHide: false });
   current = { app: a, pid: child.pid }; fg = 'ext'; sendRunning();
   padMode(!a.nopad);   // apps with their own controller support (Steam) get the raw pad
   if (wm.kind === 'hyprland') wm.whenWindow(child.pid, appClass(a));          // focus + fullscreen it
-  else if (a.fullscreen && !SESSION) fullscreenWhenReady(a.fullscreen);     // labwc maximizes everything itself
+  else if (a.fullscreen && !SESSION) plat.fullscreen(a.fullscreen);         // labwc maximizes everything itself
   child.on('error', () => win.webContents.send('error', `Could not start ${a.name} (is "${cmd[0]}" installed?)`));
   child.on('exit', () => {
     if (a.stop || !current || current.pid !== child.pid) return;   // Steam's launcher pid exits early
@@ -437,5 +462,15 @@ function launchApp(i) {
   });
   child.unref();
 }
-app.on('will-quit', () => { idle.sway?.kill(); conn.stop(); svc?.kill(); try { fs.unlinkSync(SOCK); } catch {} });
+// Windows: put the desktop's own resolution back before leaving.
+let quitting = false;
+app.on('before-quit', e => {
+  if (quitting || !display.reset) return;
+  e.preventDefault(); quitting = true;
+  Promise.race([display.reset(), new Promise(r => setTimeout(r, 3000))]).catch(() => {}).finally(() => app.quit());
+});
+app.on('will-quit', () => {
+  globalShortcut.unregisterAll(); idle.sway?.kill(); conn.stop(); pad?.kill();
+  if (LINUX) try { fs.unlinkSync(SOCK); } catch {}
+});
 app.on('window-all-closed', () => app.quit());

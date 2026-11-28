@@ -6,11 +6,8 @@ const run = (cmd, args, timeout = 4000) => new Promise(res =>
   execFile(cmd, args, { timeout }, (e, out) => res(e ? null : String(out))));
 const has = cmd => (process.env.PATH || '').split(':').some(d => { try { fs.accessSync(path.join(d, cmd), fs.constants.X_OK); return true; } catch { return false; } });
 
-// Something is making sound (a film, a game): don't blank the screen.
-async function mediaPlaying() {
-  const out = await run('pactl', ['list', 'sink-inputs']);
-  return !!out && /Corked:\s*no/.test(out);
-}
+// Something is playing (a film, a game): don't blank the screen.
+const mediaPlaying = require('./audio').playing;
 
 // Display power: wlopm (wlr-output-power-management) turns the panel off for real; returns false
 // when it isn't installed so the caller can fall back to a black overlay.

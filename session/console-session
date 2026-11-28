@@ -1,5 +1,8 @@
 #!/bin/sh
 # Entry point of the "Console" login session: labwc with the console config, launcher on top.
+# Works from a source checkout (<repo>/session) and from the packaged app (<app>/resources/session).
 CONSOLE_DIR="$(dirname "$(dirname "$(readlink -f "$0")")")"
-export CONSOLE_DIR CONSOLE_SESSION=1
+if [ "$(basename "$CONSOLE_DIR")" = resources ] && [ -f "$CONSOLE_DIR/../console-launcher" ]; then CONSOLE_LAUNCHER="$(readlink -f "$CONSOLE_DIR/../console-launcher")"   # packaged
+else CONSOLE_LAUNCHER="$CONSOLE_DIR/run.sh"; fi
+export CONSOLE_DIR CONSOLE_LAUNCHER CONSOLE_SESSION=1
 exec labwc -C "$CONSOLE_DIR/session/labwc" "$@"

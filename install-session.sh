@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs the "Console" login session (labwc + launcher) for SDDM, GDM, greetd or any
+# Installs the "Console" login session (labwc + launcher) for SDDM, GDM, greetd, LightDM or any
 # display manager that reads /usr/share/wayland-sessions.
 #   sudo ./install-session.sh               add the session
 #   sudo ./install-session.sh --autologin   ...and boot straight into it
@@ -10,6 +10,7 @@ ENTRY=/usr/share/wayland-sessions/console.desktop
 SDDM_CONF=/etc/sddm.conf.d/zz-console-autologin.conf   # read last, so it beats e.g. Omarchy's autologin.conf
 SDDM_THEME_CONF=/etc/sddm.conf.d/zz-console-theme.conf
 SDDM_THEME=/usr/share/sddm/themes/omarchy-sessions
+LIGHTDM_CONF=/etc/lightdm/lightdm.conf.d/50-console-autologin.conf
 [ "$(id -u)" -eq 0 ] || { echo "Run with sudo."; exit 1; }
 
 dm() {   # which display manager is enabled
@@ -20,7 +21,7 @@ dm() {   # which display manager is enabled
 }
 
 if [ "$1" = "--uninstall" ]; then
-  rm -f "$ENTRY" "$SDDM_CONF" "$SDDM_THEME_CONF"; rm -rf "$SDDM_THEME"
+  rm -f "$ENTRY" "$SDDM_CONF" "$SDDM_THEME_CONF" "$LIGHTDM_CONF"; rm -rf "$SDDM_THEME"
   [ -f /etc/gdm/custom.conf ] && sed -i '/^# console-launcher$/,+2d' /etc/gdm/custom.conf
   [ -f /etc/greetd/config.toml ] && sed -i '/^# console-launcher begin$/,/^# console-launcher end$/d' /etc/greetd/config.toml
   echo "Removed the Console session."; exit 0
@@ -73,6 +74,11 @@ case "$(dm)" in
     printf '# console-launcher begin\n[initial_session]\ncommand = "%s/session/console-session"\nuser = "%s"\n# console-launcher end\n' \
       "$DIR" "$USER_NAME" >> /etc/greetd/config.toml
     echo "greetd will start Console for $USER_NAME at boot." ;;
+  lightdm)
+    mkdir -p /etc/lightdm/lightdm.conf.d
+    printf '[Seat:*]\nautologin-user=%s\nautologin-session=console\n' "$USER_NAME" > "$LIGHTDM_CONF"
+    getent group autologin >/dev/null && usermod -aG autologin "$USER_NAME"
+    echo "LightDM will log $USER_NAME into Console at boot ($LIGHTDM_CONF)." ;;
   *) echo "Unknown display manager: set up autologin into the 'console' session by hand."; exit 1 ;;
 esac
 echo "Undo with: sudo $0 --uninstall"

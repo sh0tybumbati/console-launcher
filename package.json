@@ -1,1 +1,137 @@
-{ "name": "console-launcher", "version": "0.1.0", "main": "main.js" }
+{
+  "name": "console-launcher",
+  "productName": "Console",
+  "version": "0.2.0",
+  "description": "Controller-driven media console: a Linux desktop session, and a couch launcher app for Linux, Windows and macOS",
+  "repository": "github:sh0tybumbati/console-launcher",
+  "homepage": "https://github.com/sh0tybumbati/console-launcher",
+  "author": "sh0tybumbati",
+  "license": "UNLICENSED",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron . --windowed",
+    "start:fullscreen": "electron .",
+    "dist": "electron-builder",
+    "dist:linux": "electron-builder --linux",
+    "dist:win": "electron-builder --win",
+    "dist:mac": "electron-builder --mac"
+  },
+  "devDependencies": {
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "io.github.sh0tybumbati.console",
+    "executableName": "console-launcher",
+    "files": [
+      "main.js",
+      "preload.js",
+      "view-preload.js",
+      "osk-preload.js",
+      "index.html",
+      "osk.html",
+      "apps.json",
+      "updater.js",
+      "platform/**",
+      "native/**",
+      "assets/**",
+      "build/icon.png",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "native/**"
+    ],
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb",
+        "rpm"
+      ],
+      "category": "AudioVideo",
+      "maintainer": "sh0tybumbati",
+      "icon": "build/icon.png",
+      "extraResources": [
+        {
+          "from": "session",
+          "to": "session"
+        }
+      ],
+      "desktop": {
+        "entry": {
+          "Name": "Console",
+          "Comment": "Couch launcher for TV and controller"
+        }
+      },
+      "syncDesktopName": true
+    },
+    "deb": {
+      "depends": [
+        "python3"
+      ],
+      "recommends": [
+        "labwc",
+        "wireplumber",
+        "pipewire-pulse | pulseaudio-utils",
+        "network-manager",
+        "bluez",
+        "chromium | google-chrome-stable",
+        "xdg-desktop-portal-wlr",
+        "wlr-randr",
+        "wtype",
+        "xdotool",
+        "swayidle",
+        "wlopm"
+      ],
+      "afterInstall": "packaging/linux/after-install.sh",
+      "afterRemove": "packaging/linux/after-remove.sh"
+    },
+    "rpm": {
+      "depends": [
+        "python3"
+      ],
+      "afterInstall": "packaging/linux/after-install.sh",
+      "afterRemove": "packaging/linux/after-remove.sh"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "shortcutName": "Console"
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
+      "category": "public.app-category.entertainment",
+      "icon": "build/icon.png"
+    }
+  },
+  "desktopName": "console-launcher.desktop"
+}

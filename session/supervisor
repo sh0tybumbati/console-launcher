@@ -9,7 +9,7 @@ crashes=0; window=$(date +%s)
 # LABWC_PID is set by labwc for its children: stop as soon as our compositor is gone.
 alive() { [ -z "$LABWC_PID" ] || kill -0 "$LABWC_PID" 2>/dev/null; }
 while alive; do
-  "$CONSOLE_DIR/run.sh" >>"$LOG/launcher.log" 2>&1
+  "${CONSOLE_LAUNCHER:-$CONSOLE_DIR/run.sh}" >>"$LOG/launcher.log" 2>&1
   code=$?
   [ "$code" -eq 0 ] && break
   alive || exit 0

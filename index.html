@@ -241,12 +241,12 @@ function build(keepName){
 }
 const save=()=>api.saveSettings(S);
 // ---- power menu ----
-let POWER=[['Sleep','sleep'],['Restart','Reboot'],['Shut down','Shut Down'],['Exit to desktop','Exit to Desktop']];
+let POWER=[['Sleep','sleep'],['Restart','reboot'],['Shut down','poweroff'],['Exit to desktop','quit']];
 function drawPower(){popts.innerHTML='';POWER.forEach((p,i)=>{const d=document.createElement('div');d.className='opt'+(i===psel?' on':'');d.textContent=p[0];
   d.onclick=()=>{psel=i;firePower();};popts.appendChild(d);});}
 function openPower(){powerOpen=true;psel=0;drawPower();power.classList.add('on');ok();}
 function closePower(){powerOpen=false;power.classList.remove('on');back();}
-function firePower(){if(POWER[psel][1]==='sleep'){ok();closePower();api.sleep();return;}const t=all.find(a=>a.name===POWER[psel][1]);ok();api.launch(t.idx);closePower();}
+function firePower(){const id=POWER[psel][1];ok();closePower();api.power(id);}
 // ---- settings ----
 let stack=[],srow=0,grab=false,resetArm=false,audio={vol:1,muted:false,sinks:[]},netName='';
 const bar=v=>`<span class=bar><i style="width:${Math.round(v*100)}%"></i></span>`;
@@ -375,7 +375,7 @@ function dRates(o,p){return o.modes.filter(m=>m.width===p.width&&m.height===p.he
 function dChanged(){const o=dCur();return o&&dPend&&(o.width!==dPend.width||o.height!==dPend.height||o.refresh!==dPend.refresh||o.scale!==dPend.scale);}
 function screenDisplay(){
   const o=dCur(),ro=!!DSP.managed;
-  if(!o)return {title:'Display',desc:'',rows:[{l:DSP.unavailable?'No display control here':'Looking for displays…',info:true,v:()=>'',hint:'Display settings work in the Console session.'}]};
+  if(!o)return {title:'Display',desc:'',rows:[{l:DSP.unavailable?'No display control here':'Looking for displays…',info:true,v:()=>'',hint:DSP.note||'Display settings work in the Console session.'}]};
   const lock=ro?{hint:`Managed by ${DSP.managed}. Change it in your desktop's monitor settings.`}:{};
   const cyc=(list,curv,d)=>list[(Math.max(0,list.indexOf(curv))+d+list.length)%list.length];
   const rows=[];
@@ -384,9 +384,9 @@ function screenDisplay(){
     adj:ro?null:d=>{const k=cyc(dRes(o),resKey(dPend),-d).split('x').map(Number);dPend.width=k[0];dPend.height=k[1];const r=dRates(o,dPend);if(!r.includes(dPend.refresh))dPend.refresh=r[0];},
     hint:'◀ ▶ to change, then Apply.',...lock});
   rows.push({l:'Refresh rate',v:()=>pill(dPend.refresh?`${dPend.refresh} Hz`:'—'),adj:ro?null:d=>{dPend.refresh=cyc(dRates(o,dPend),dPend.refresh,-d);},hint:'Higher is smoother, if your TV supports it.',...lock});
-  rows.push({l:'Scale',v:()=>pill(Math.round(dPend.scale*100)+'%'),adj:ro?null:d=>{dPend.scale=cyc(SCALES,dPend.scale,d);},hint:'Makes apps bigger or smaller. 4K TVs usually look best at 150–200%.',...lock});
+  if(!DSP.noScale)rows.push({l:'Scale',v:()=>pill(Math.round(dPend.scale*100)+'%'),adj:ro?null:d=>{dPend.scale=cyc(SCALES,dPend.scale,d);},hint:'Makes apps bigger or smaller. 4K TVs usually look best at 150–200%.',...lock});
   if(!ro&&dChanged())rows.push({l:'Apply',v:()=>'',enter:dApply,hint:'Try the new settings. They switch back after 15 seconds unless you keep them.'});
-  return {title:'Display',desc:'',rows};
+  return {title:'Display',desc:DSP.temporary?'Changes last while Console is running; your desktop\'s own setting comes back when you quit.':'',rows};
 }
 async function dApply(){
   const o=dCur();dPrev={width:o.width,height:o.height,refresh:o.refresh,scale:o.scale};
@@ -498,4 +498,29 @@ async function pads(){let b=[];try{b=await api.batteries();}catch{}
     const txt=x.percent!=null?x.percent+'%':(x.level||'');
     return `<span class="${p!=null&&p<=20&&!x.charging?'low':''}" title="${esc(x.name)}">🎮 ${x.charging?'⚡':''}${txt}</span>`;}).join('');}
 pads();setInterval(pads,30000);
+api.onVolume((v,m)=>{audio.vol=v;audio.muted=m;if(settingsOpen)drawSettings();});
+// ---- controller via the Gamepad API, when no controller service maps the pad to keys (macOS, or no uinput) ----
+api.onPad(on=>{ENV.nativePad=on;});
+const PADKEY={12:['up','ArrowUp'],13:['down','ArrowDown'],14:['left','ArrowLeft'],15:['right','ArrowRight'],0:['a','Enter'],1:['b','Escape'],2:['x',' '],3:['y','f'],
+  4:['lb',null],5:['rb',null],9:['start',null]};
+const padHeld={},padNext={};let volNext=0;
+function padKey(k){dispatchEvent(new KeyboardEvent('keydown',{key:k,bubbles:true}));}
+async function padPress(name,k){if(await api.padButton(name))return;if(k)padKey(k);}   // the on-screen keyboard gets it first
+setInterval(()=>{
+  if(ENV.nativePad!==false||!document.hasFocus())return;
+  const pads=[...navigator.getGamepads()].filter(Boolean),now=performance.now(),down={};let trig=0;
+  for(const p of pads){
+    for(const b in PADKEY)if(p.buttons[b]?.pressed)down[b]=1;
+    if(p.buttons[16]?.pressed||(p.buttons[8]?.pressed&&p.buttons[9]?.pressed))down.home=1;else if(p.buttons[8]?.pressed)down.select=1;
+    const [x=0,y=0]=p.axes;if(y<-.55)down[12]=1;if(y>.55)down[13]=1;if(x<-.55)down[14]=1;if(x>.55)down[15]=1;
+    trig+=(p.buttons[7]?.value>.3?1:0)-(p.buttons[6]?.value>.3?1:0);}
+  if(down.home)delete down[9];
+  for(const k of Object.keys(padHeld))if(!down[k])delete padHeld[k];
+  for(const b in down){
+    if(!padHeld[b]){padHeld[b]=1;padNext[b]=now+380;
+      if(b==='home')api.padHome();else if(b==='select')api.openKeyboard('toggle');else padPress(...PADKEY[b]);}
+    else if(b>=12&&b<=15&&now>=padNext[b]){padNext[b]=now+110;padPress(...PADKEY[b]);}   // hold to scroll
+  }
+  if(trig&&now>=volNext){volNext=now+150;api.stepVolume(trig);}
+},16);
 </script>
