@@ -20,6 +20,8 @@ contextBridge.exposeInMainWorld('api', {
   onRunning: f => ipcRenderer.on('running', (_e, r) => f(r)),
   openKeyboard: on => ipcRenderer.invoke('osk:open', on),
   conn: (fn, ...a) => ipcRenderer.invoke('conn', fn, ...a),
+  display: () => ipcRenderer.invoke('display:get'),
+  setDisplay: (name, c) => ipcRenderer.invoke('display:set', name, c),
   onBusy: f => ipcRenderer.on('busy', (_e, t, on) => f(t, on)),
   onError: f => ipcRenderer.on('error', (_e, m) => f(m)),
 });

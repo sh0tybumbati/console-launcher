@@ -9,7 +9,8 @@ is controllable, and gives you a Guide button that returns you home from anywher
 - Vertical record-sleeve shelf with ambient colour glow, spinning vinyl and UI sounds
 - YouTube TV embedded in the launcher; other web apps open fullscreen in Chromium (Widevine)
 - Native apps: Stremio Enhanced (auto-fullscreen), Steam Big Picture, RetroArch
-- Settings: show/hide/reorder apps, Wi-Fi (scan, join with the on-screen keyboard, forget),
+- Settings: display (resolution, refresh rate, scale; in the Console session, with a 15 s
+  keep-or-revert check, saved per screen), show/hide/reorder apps, Wi-Fi (scan, join with the on-screen keyboard, forget),
   Bluetooth (pair controllers and headsets, connect, remove), volume, audio output, sounds, clock, cursor speed
 - Power menu: restart, shut down, exit to desktop
 - Guide button (or Select+Start) closes the running app and returns to the launcher

@@ -268,6 +268,7 @@ function screenRoot(){return {title:'Settings',desc:'Customize your console.',ro
   {l:'Temperature unit',v:()=>pill(S.fahrenheit?'°F':'°C'),enter:()=>{S.fahrenheit=!S.fahrenheit;save();temps();},hint:'Unit for the CPU/GPU temperatures in the top bar.'},
   {l:'Cursor speed',v:()=>bar((S.mouseSpeed-300)/1700)+pill(S.mouseSpeed),
     adj:d=>{S.mouseSpeed=Math.max(300,Math.min(2000,S.mouseSpeed+d*100));save();tick();},hint:'Right-stick mouse speed for apps that need a pointer.'},
+  {l:'Display',v:()=>pill(dispSummary()),enter:()=>push('display'),hint:'Resolution, refresh rate and scale.'},
   {l:'Wi-Fi',v:()=>pill(netName||'—'),enter:()=>push('wifi'),hint:'Choose a network and connect.'},
   {l:'Bluetooth',v:()=>pill(btSummary()),enter:()=>push('bt'),hint:'Pair controllers, headsets and remotes.'},
   {l:'Software update',v:()=>pill(updLabel()),enter:()=>updAction(),info:true,hint:updHint()},
@@ -340,15 +341,54 @@ function screenBtScan(){
   return {title:'Pair a device',desc:'',rows};
 }
 function enterScreen(n){clearInterval(poll);arm='';
+  if(n==='display')loadDisplay();
+  if(n==='dispok'){dLeft=15;clearInterval(dTimer);dTimer=setInterval(()=>{dLeft--;if(dLeft<=0){clearInterval(dTimer);if(stack[stack.length-1]==='dispok')popScreen();}else if(settingsOpen)drawSettings();},1000);}
   if(n==='wifi'){W.loading=true;loadWifi();poll=setInterval(()=>loadWifi(),10000);}
   if(n==='bt'){loadBt();poll=setInterval(loadBt,5000);}
   if(n==='btscan'){api.conn('btScan',true);loadBt();poll=setInterval(loadBt,2000);}
   if(n==='pw')setTimeout(()=>api.openKeyboard(true),150);}
 function leaveScreen(n){clearInterval(poll);arm='';
+  if(n==='dispok'){clearInterval(dTimer);if(dPrev)dRevert();else loadDisplay();}
   if(n==='btscan')api.conn('btScan',false);if(n==='pw'){api.openKeyboard(false);pwVal='';}
   const t=stack[stack.length-1];if(t&&t!==n)enterScreen(t);}
 function popScreen(){const n=stack.pop();srow=0;leaveScreen(n);drawSettings();back();}
-const SCREENS={apps:()=>screenApps(),wifi:screenWifi,pw:screenPw,bt:screenBt,btscan:screenBtScan};
+// ---- Display ----
+let DSP={outputs:[]},dOut=0,dPend=null,dPrev=null,dLeft=0,dTimer=0;
+const SCALES=[1,1.25,1.5,1.75,2,2.5,3];
+const dCur=()=>DSP.outputs[dOut];
+const resKey=m=>m.width+'x'+m.height;
+function dispSummary(){const o=DSP.outputs[0];return o?`${o.width}×${o.height}`:'—';}
+async function loadDisplay(){DSP=await api.display()||DSP;dOut=Math.min(dOut,Math.max(0,DSP.outputs.length-1));
+  const o=dCur();dPend=o?{width:o.width,height:o.height,refresh:o.refresh,scale:o.scale}:null;if(settingsOpen)drawSettings();}
+function dRes(o){const seen=[];for(const m of o.modes)if(!seen.includes(resKey(m)))seen.push(resKey(m));return seen;}
+function dRates(o,p){return o.modes.filter(m=>m.width===p.width&&m.height===p.height).map(m=>m.refresh);}
+function dChanged(){const o=dCur();return o&&dPend&&(o.width!==dPend.width||o.height!==dPend.height||o.refresh!==dPend.refresh||o.scale!==dPend.scale);}
+function screenDisplay(){
+  const o=dCur(),ro=!!DSP.managed;
+  if(!o)return {title:'Display',desc:'',rows:[{l:DSP.unavailable?'No display control here':'Looking for displays…',info:true,v:()=>'',hint:'Display settings work in the Console session.'}]};
+  const lock=ro?{hint:`Managed by ${DSP.managed}. Change it in your desktop's monitor settings.`}:{};
+  const cyc=(list,curv,d)=>list[(Math.max(0,list.indexOf(curv))+d+list.length)%list.length];
+  const rows=[];
+  if(DSP.outputs.length>1)rows.push({l:'Screen',v:()=>pill(o.label),adj:d=>{dOut=(dOut+d+DSP.outputs.length)%DSP.outputs.length;const n=dCur();dPend={width:n.width,height:n.height,refresh:n.refresh,scale:n.scale};},hint:'Which display to change.'});
+  rows.push({l:'Resolution',v:()=>pill(`${dPend.width} × ${dPend.height}`+(o.modes.find(m=>m.preferred&&m.width===dPend.width&&m.height===dPend.height)?'  ·  native':'')),
+    adj:ro?null:d=>{const k=cyc(dRes(o),resKey(dPend),-d).split('x').map(Number);dPend.width=k[0];dPend.height=k[1];const r=dRates(o,dPend);if(!r.includes(dPend.refresh))dPend.refresh=r[0];},
+    hint:'◀ ▶ to change, then Apply.',...lock});
+  rows.push({l:'Refresh rate',v:()=>pill(dPend.refresh?`${dPend.refresh} Hz`:'—'),adj:ro?null:d=>{dPend.refresh=cyc(dRates(o,dPend),dPend.refresh,-d);},hint:'Higher is smoother, if your TV supports it.',...lock});
+  rows.push({l:'Scale',v:()=>pill(Math.round(dPend.scale*100)+'%'),adj:ro?null:d=>{dPend.scale=cyc(SCALES,dPend.scale,d);},hint:'Makes apps bigger or smaller. 4K TVs usually look best at 150–200%.',...lock});
+  if(!ro&&dChanged())rows.push({l:'Apply',v:()=>'',enter:dApply,hint:'Try the new settings. They switch back after 15 seconds unless you keep them.'});
+  return {title:'Display',desc:'',rows};
+}
+async function dApply(){
+  const o=dCur();dPrev={width:o.width,height:o.height,refresh:o.refresh,scale:o.scale};
+  const r=await api.setDisplay(o.name,dPend);
+  if(!r.ok){say('Could not change the display: '+r.error);return;}
+  push('dispok');
+}
+function screenDispOk(){return {title:'Keep these settings?',desc:'',rows:[
+  {l:'Keep',v:()=>'',enter:()=>{const o=dCur();S.display=S.display||{};S.display[o.name]={...dPend};save();dPrev=null;popScreen();say('Display settings saved.');},hint:`Switching back in ${dLeft} s.`},
+  {l:'Switch back',v:()=>'',enter:()=>popScreen(),hint:`Switching back in ${dLeft} s.`}]};}
+async function dRevert(){if(!dPrev)return;const o=dCur(),p=dPrev;dPrev=null;await api.setDisplay(o.name,p);loadDisplay();}
+const SCREENS={display:screenDisplay,dispok:screenDispOk,apps:()=>screenApps(),wifi:screenWifi,pw:screenPw,bt:screenBt,btscan:screenBtScan};
 function cur(){const t=stack[stack.length-1];return (SCREENS[t]||screenRoot)();}
 function push(n){stack.push(n);srow=0;grab=false;enterScreen(n);drawSettings();ok();}
 function flipDir(){S.horizontal=!S.horizontal;document.body.classList.toggle('horiz',S.horizontal);save();tick();setTimeout(render,30);}
@@ -371,7 +411,7 @@ function drawSettings(){
 }
 async function openSettings(){
   settingsOpen=true;stack=['root'];srow=0;grab=false;resetArm=false;settings.classList.add('on');ok();
-  audio=await api.audio().catch(()=>audio);netName=await api.status();drawSettings();loadBt();
+  audio=await api.audio().catch(()=>audio);netName=await api.status();drawSettings();loadBt();loadDisplay();
 }
 function closeSettings(){while(stack.length>1)leaveScreen(stack.pop());settingsOpen=false;settings.classList.remove('on');back();build('Settings');save();}
 function settingsKey(e){

@@ -8,6 +8,7 @@ const apps = JSON.parse(fs.readFileSync(process.env.CONSOLE_APPS || path.join(__
 let win, view = null, current = null, svc = null;
 // In the Console session (labwc) apps keep running behind Home; elsewhere Home closes them.
 const wm = require('./platform/linux/wm');
+const display = require('./platform/linux/display');
 const SESSION = !!process.env.CONSOLE_SESSION, SUPERVISED = !!process.env.CONSOLE_SUPERVISED;
 // Apps keep running behind Home wherever we can switch windows both ways (labwc session, Hyprland).
 const MULTI = wm.canSwitch;
@@ -257,6 +258,7 @@ app.whenReady().then(() => {
   if (process.env.CONSOLE_DEBUG) win.webContents.on('console-message', (e) => console.log('[ui]', e.message));
   startGuideService();
   startUpdates();
+  display.restore(readSettings().display);     // Console session: saved resolution/scale per output
 });
 
 // ---- updates: check at start and every 6 h; install automatically only while idle at home ----
@@ -280,6 +282,8 @@ async function installUpdate() {
 const CONN = new Set(['wifiState', 'wifiConnect', 'wifiDisconnect', 'wifiForget', 'wifiRadio',
   'btState', 'btPower', 'btScan', 'btPair', 'btConnect', 'btDisconnect', 'btRemove']);
 ipcMain.handle('conn', async (_e, fn, ...args) => CONN.has(fn) ? conn[fn](...args) : null);
+ipcMain.handle('display:get', () => display.state());
+ipcMain.handle('display:set', (_e, name, c) => display.apply(name, c));
 ipcMain.handle('env', () => ({ session: SESSION, wm: wm.kind, platform: process.platform }));
 ipcMain.handle('running', () => running());
 ipcMain.handle('close-running', () => closeRunning());
