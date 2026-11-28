@@ -66,6 +66,14 @@ Run it headless and drive it with `wtype` / screenshot it with `grim`:
 - User preferences live in `~/.config/console-launcher/settings.json`.
 - Controller button codes are at the top of `guide-service.py` (written for an Xbox-style pad).
 
+## On-screen keyboard
+Tap **Select** to open or close it, anywhere. While it is up the pad drives the keyboard:
+d-pad moves, A types, B deletes, X is space, Y is shift (twice for caps lock), LB/RB move the text cursor,
+Start is Enter, and Select or Guide closes it. A `#+=` key switches to symbols.
+Text goes straight into web apps and the launcher. Native apps get it as key presses from the controller
+service's virtual keyboard (US layout), so that part needs the Console session.
+
 ## Controller map
 d-pad / left stick = arrows, A = Enter, B = Esc, X = Space, Y = F, LT / RT = volume down / up,
-right stick = mouse, RB / R3 = left click, LB = right click, Guide = home.
+right stick = mouse, RB / R3 = left click, LB = right click, Guide = home, Select = on-screen keyboard,
+LT / RT = volume.

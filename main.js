@@ -20,7 +20,12 @@ const run = (cmd, args) => new Promise(res => execFile(cmd, args, { timeout: 300
 const updater = require('./updater');
 const SOCK = path.join(process.env.XDG_RUNTIME_DIR || '/tmp', 'console-launcher.sock');
 
-function fit() { if (view && win) { const [w, h] = win.getContentSize(); view.setBounds({ x: 0, y: 0, width: w, height: h }); } }
+function fit() {
+  if (!win) return;
+  const [w, h] = win.getContentSize(), b = { x: 0, y: 0, width: w, height: h };
+  if (view) view.setBounds(b);
+  if (oskView) oskView.setBounds(b);
+}
 
 // What is running in the background, for the shelf ("Resume" / "Y Close").
 function running() {
@@ -67,7 +72,7 @@ const closeRunning = () => { closeView(); closeExternal(); };
 
 function resume() {
   if (view && fg !== 'view') {
-    win.contentView.addChildView(view); fit(); fg = 'view'; view.webContents.focus(); padMode(true);
+    win.contentView.addChildView(view); fit(); fg = 'view'; view.webContents.focus(); padMode(true); stackOsk();
   } else if (current && fg !== 'ext') {
     fg = 'ext'; padMode(!current.app.nopad);
     win.minimize();        // the app is the next window down; labwc focuses it
@@ -79,6 +84,7 @@ function padMode(on) { try { svc?.stdin.write(on ? 'mode on\n' : 'mode off\n'); 
 
 // Guide: from an app, go home (app keeps running in the session); from home, back to the app.
 function guidePressed() {
+  if (oskOpen) return setOsk(false);
   if (fg === 'home' && SESSION && (view || current)) return resume();
   padMode(true);
   if (fg === 'view') return goHome();
@@ -86,6 +92,57 @@ function guidePressed() {
   fg = 'home';
   raiseLauncher(); sendRunning();
 }
+
+// ---- overlay: on-screen keyboard + volume indicator ----
+// Session: a transparent always-on-top window over everything (labwc rule "Console Overlay*"),
+// mapped once at startup so showing/hiding never moves keyboard focus away from the app.
+// Elsewhere: a transparent view on top of the launcher window (covers home and web apps).
+let overlay = null, oskView = null, oskOpen = false;
+const oskWC = () => overlay ? overlay.webContents : oskView?.webContents;
+function createOverlay() {
+  const web = { preload: path.join(__dirname, 'osk-preload.js'), sandbox: true };
+  if (SESSION) {
+    const { width, height } = screen.getPrimaryDisplay().size;   // not fullscreen: Electron drops transparency there
+    overlay = new BrowserWindow({ title: 'Console Overlay', width, height, x: 0, y: 0, frame: false, transparent: true, backgroundColor: '#00000000',
+      alwaysOnTop: true, focusable: false, skipTaskbar: true, hasShadow: false, resizable: false, webPreferences: web });
+    overlay.setIgnoreMouseEvents(true);
+    overlay.loadFile(path.join(__dirname, 'osk.html'));
+  } else {
+    oskView = new WebContentsView({ webPreferences: web });
+    oskView.setBackgroundColor('#00000000');
+    oskView.webContents.loadFile(path.join(__dirname, 'osk.html'));
+  }
+}
+function stackOsk() {   // keep the keyboard view above a web app view
+  if (!oskView || !oskOpen) return;
+  win.contentView.removeChildView(oskView); win.contentView.addChildView(oskView); fit();
+}
+function setOsk(on) {
+  on = !!on;
+  if (on === oskOpen) return;
+  if (on && fg === 'ext' && !SESSION) return;     // no overlay over native apps outside the session
+  oskOpen = on;
+  try { svc?.stdin.write(on ? 'osk on\n' : 'osk off\n'); } catch {}
+  if (overlay) overlay.setIgnoreMouseEvents(!on);
+  else if (on) { win.contentView.addChildView(oskView); fit(); }
+  else win.contentView.removeChildView(oskView);
+  oskWC()?.send('osk:show', on);
+}
+const WC_KEYS = { Backspace: 'Backspace', Enter: 'Enter', Left: 'Left', Right: 'Right', Tab: 'Tab' };
+ipcMain.on('osk:out', (_e, v) => {
+  if (fg === 'ext') {          // native app: type through the controller service's virtual keyboard
+    try { svc?.stdin.write(v.text != null ? `type ${v.text.replace(/\n/g, '')}\n` : `tap ${v.key}\n`); } catch {}
+    return;
+  }
+  const wc = fg === 'view' && view ? view.webContents : win.webContents;
+  if (v.text != null) return wc.insertText(v.text);
+  const keyCode = WC_KEYS[v.key]; if (!keyCode) return;
+  wc.sendInputEvent({ type: 'keyDown', keyCode });
+  if (v.key === 'Enter') wc.sendInputEvent({ type: 'char', keyCode: '\r' });
+  wc.sendInputEvent({ type: 'keyUp', keyCode });
+});
+ipcMain.on('osk:close', () => setOsk(false));
+ipcMain.handle('osk:open', (_e, on) => setOsk(on !== false));
 
 // ---- volume indicator ----
 let hudWin = null, hudTimer = null, hudBusy = false;
@@ -106,6 +163,7 @@ async function showVolume() {
   const out = await run('wpctl', ['get-volume', '@DEFAULT_AUDIO_SINK@']);
   const m = out.match(/[\d.]+/); if (!m) return;
   const pct = Math.round(parseFloat(m[0]) * 100), muted = /MUTED/.test(out);
+  if (overlay) { overlay.webContents.send('osk:vol', pct, muted); return; }
   if (view) { view.webContents.executeJavaScript(hudJS(pct, muted, 36)).catch(() => {}); return; }
   if (!current) { win.webContents.executeJavaScript(hudJS(pct, muted, 36)).catch(() => {}); return; }
   // external app on screen: small always-on-top overlay window (best effort under Wayland)
@@ -124,7 +182,14 @@ async function showVolume() {
 
 function startGuideService() {
   try { fs.unlinkSync(SOCK); } catch {}
-  net.createServer(c => c.on('data', d => { const t = String(d); if (t.includes('home')) guidePressed(); else if (t.includes('vol')) showVolume(); })).listen(SOCK);
+  net.createServer(c => c.on('data', d => {
+    for (const t of String(d).split('\n')) {
+      if (t === 'home') guidePressed();
+      else if (t === 'vol') showVolume();
+      else if (t === 'osk') setOsk(!oskOpen);
+      else if (t.startsWith('pad ')) oskWC()?.send('osk:pad', t.slice(4));
+    }
+  })).listen(SOCK);
   if (process.env.CONSOLE_NO_PAD) return;
   svc = spawn('python3', ['-I', path.join(__dirname, 'guide-service.py')], { stdio: ['pipe', 'inherit', 'inherit'] });
   svc.stdin.on('error', () => {});
@@ -154,7 +219,7 @@ function openEmbedded(a) {
     sandbox: true } });
   if (a.ua) view.webContents.setUserAgent(a.ua);
   win.contentView.addChildView(view);
-  fit();
+  fit(); stackOsk();
   const wc = view.webContents;
   wc.on('before-input-event', (e, i) => { if (i.type === 'keyDown' && i.key === 'F1') { e.preventDefault(); goHome(); } });
   wc.setWindowOpenHandler(({ url }) => { wc.loadURL(url); return { action: 'deny' }; });
@@ -167,6 +232,7 @@ function openEmbedded(a) {
 }
 
 app.whenReady().then(() => {
+  createOverlay();       // first, so the launcher window maps after it and takes focus
   win = new BrowserWindow({ fullscreen: true, frame: false, backgroundColor: '#0b0d12',
     webPreferences: { preload: path.join(__dirname, 'preload.js') } });
   win.setMenuBarVisibility(false);

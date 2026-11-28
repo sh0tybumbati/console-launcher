@@ -17,6 +17,20 @@ KEY_ESC, KEY_ENTER, KEY_SPACE, KEY_F = 1, 28, 57, 33
 KEY_F13 = 183   # bound to 'raise launcher' in session/labwc/rc.xml
 KEY_UP, KEY_LEFT, KEY_RIGHT, KEY_DOWN = 103, 105, 106, 108
 REL_X, REL_Y = 0, 1
+
+# US layout, for typing on-screen-keyboard text into native apps: char -> (keycode, shift)
+KEY_LSHIFT, KEY_BACKSPACE, KEY_TAB = 42, 14, 15
+TYPE_MAP = {}
+for row, codes in (('1234567890', range(2, 12)), ('qwertyuiop', range(16, 26)), ('asdfghjkl', range(30, 39)), ('zxcvbnm', range(44, 51))):
+    for ch, c in zip(row, codes):
+        TYPE_MAP[ch] = (c, False)
+        if ch.isalpha(): TYPE_MAP[ch.upper()] = (c, True)
+for ch, c, sh in (('!', 2, 1), ('@', 3, 1), ('#', 4, 1), ('$', 5, 1), ('%', 6, 1), ('^', 7, 1), ('&', 8, 1), ('*', 9, 1), ('(', 10, 1), (')', 11, 1),
+                  ('-', 12, 0), ('_', 12, 1), ('=', 13, 0), ('+', 13, 1), ('[', 26, 0), ('{', 26, 1), (']', 27, 0), ('}', 27, 1),
+                  (';', 39, 0), (':', 39, 1), ("'", 40, 0), ('"', 40, 1), ('`', 41, 0), ('~', 41, 1), ('\\', 43, 0), ('|', 43, 1),
+                  (',', 51, 0), ('<', 51, 1), ('.', 52, 0), ('>', 52, 1), ('/', 53, 0), ('?', 53, 1), (' ', 57, 0), ('\n', 28, 0), ('\t', 15, 0)):
+    TYPE_MAP[ch] = (c, bool(sh))
+TAP_KEYS = {'Backspace': KEY_BACKSPACE, 'Enter': 28, 'Left': 105, 'Right': 106, 'Tab': KEY_TAB, 'Escape': 1}
 BTN_LEFT, BTN_RIGHT = 272, 273
 
 BUTTON_KEYS = {BTN_A: KEY_ENTER, BTN_B: KEY_ESC, BTN_X: KEY_SPACE, BTN_Y: KEY_F,
@@ -41,19 +55,37 @@ class VDev:
     def sync(self): self.emit(EV_SYN, 0, 0)
 
 try:
-    kbd = VDev(VNAMES[0], [KEY_ESC, KEY_ENTER, KEY_SPACE, KEY_F, KEY_UP, KEY_LEFT, KEY_RIGHT, KEY_DOWN, KEY_F13], [])
+    kbd = VDev(VNAMES[0], sorted({KEY_ESC, KEY_ENTER, KEY_SPACE, KEY_F, KEY_UP, KEY_LEFT, KEY_RIGHT, KEY_DOWN, KEY_F13, KEY_LSHIFT}
+                                 | {c for c, _ in TYPE_MAP.values()} | set(TAP_KEYS.values())), [])
     mouse = VDev(VNAMES[1], [BTN_LEFT, BTN_RIGHT], [REL_X, REL_Y])
 except OSError as e:
     print('uinput unavailable, mapper disabled:', e, file=sys.stderr, flush=True)
     kbd = mouse = None
 
 mapping_on = True
+osk_on = False          # on-screen keyboard open: pad presses go to it instead of becoming keys
 held_keys = set()
+OSK_PAD = {KEY_UP: 'up', KEY_DOWN: 'down', KEY_LEFT: 'left', KEY_RIGHT: 'right',
+           KEY_ENTER: 'a', KEY_ESC: 'b', KEY_SPACE: 'x', KEY_F: 'y', BTN_LEFT: 'rb', BTN_RIGHT: 'lb'}
 def press(dev, code, down):
+    if osk_on and code in OSK_PAD:
+        if down: notify(b'pad ' + OSK_PAD[code].encode())
+        return
     if not dev or (down and not mapping_on): return
     if down == (code in held_keys): return
     (held_keys.add if down else held_keys.discard)(code)
     dev.emit(EV_KEY, code, 1 if down else 0); dev.sync()
+
+def tap(code, shift=False):
+    if not kbd: return
+    if shift: kbd.emit(EV_KEY, KEY_LSHIFT, 1)
+    kbd.emit(EV_KEY, code, 1); kbd.sync(); kbd.emit(EV_KEY, code, 0)
+    if shift: kbd.emit(EV_KEY, KEY_LSHIFT, 0)
+    kbd.sync()
+
+def type_text(text):
+    for ch in text:
+        if ch in TYPE_MAP: tap(*TYPE_MAP[ch]); time.sleep(0.004)
 
 def release_all():
     for c in list(held_keys): press(mouse if c in (BTN_LEFT, BTN_RIGHT) else kbd, c, False)
@@ -143,8 +175,13 @@ def handle(d, t, code, value):
     if t == EV_KEY:
         if value: d['held'].add(code)
         else: d['held'].discard(code)
+        if code == BTN_SELECT and value == 1: d['combo'] = False
         if value == 1 and (code == BTN_MODE or (code in (BTN_SELECT, BTN_START) and {BTN_SELECT, BTN_START} <= d['held'])):
             if time.time() - last_home > 0.8: last_home = time.time(); notify()
+            d['combo'] = True
+        # Select tapped on its own toggles the on-screen keyboard; Start is Enter while it is open.
+        if code == BTN_SELECT and value == 0 and not d.get('combo'): notify(b'osk')
+        if code == BTN_START and value == 1 and osk_on and BTN_SELECT not in d['held']: notify(b'pad start')
         if code == BTN_TL2: trig['lt'] = bool(value)
         elif code == BTN_TR2: trig['rt'] = bool(value)
         if code in BUTTON_KEYS:
@@ -191,6 +228,10 @@ while True:
                 line, inbuf = inbuf.split(b'\n', 1)
                 if line.strip() == b'mode off': mapping_on = False; release_all(); trig['lt'] = trig['rt'] = False
                 elif line.strip() == b'mode on': mapping_on = True
+                elif line.strip() == b'osk on': osk_on = True; release_all()
+                elif line.strip() == b'osk off': osk_on = False
+                elif line.startswith(b'type '): type_text(line[5:].decode('utf-8', 'ignore'))
+                elif line.startswith(b'tap ') and line[4:].decode() in TAP_KEYS: tap(TAP_KEYS[line[4:].decode()])
                 elif line.strip() == b'key home' and kbd:      # works even with mapping off (Steam)
                     kbd.emit(EV_KEY, KEY_F13, 1); kbd.sync(); kbd.emit(EV_KEY, KEY_F13, 0); kbd.sync()
                 elif line.startswith(b'speed '):
